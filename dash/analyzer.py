@@ -21,7 +21,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 5   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 6   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -278,8 +278,13 @@ def _analyze(sql, database, limit=False, guard=True):
                                            "so it is scanned once per row of the other table.",
                                  "tip": "Index the join column(s) of " + table + ", and check the ON condition."})
             else:
+                if parsed["early_stop"] and parsed["examined"] < rows:
+                    detail = (f"{table} has ~{int(rows):,} rows and no index is used, but MySQL stops after "
+                              f"~{int(parsed['examined']):,} of them (your LIMIT, or the browser's row cap).")
+                else:
+                    detail = f"MySQL will read all ~{int(rows):,} rows of {table}."
                 findings.append({"severity": sev, "title": f"Full table scan on {table}",
-                                 "detail": f"MySQL will read all ~{int(rows):,} rows of {table}.", "tip": tip})
+                                 "detail": detail, "tip": tip})
     for n in parsed["nodes"]:
         if n.get("no_condition") and n["rows"] >= settings.HEALTH_WARN_ROWS:
             findings.append({"severity": "danger", "title": "Join without an equality condition",

@@ -521,6 +521,8 @@ class AnalyzerTests(TestCase):
         self.assertFalse(is_heavy(r["level"]), r["level"])
         scans = [f for f in r["findings"] if f["title"].startswith("Full table scan")]
         self.assertTrue(all(f["severity"] == "warn" for f in scans))
+        # the finding must not contradict the headline "~10 rows to read"
+        self.assertTrue(scans and all("stops after ~10 of them" in f["detail"] for f in scans), scans)
 
     def test_limit_gives_no_credit_with_a_filter_or_join(self):
         """A WHERE filter or a join makes MySQL's 'stops after N rows' estimate unreliable
