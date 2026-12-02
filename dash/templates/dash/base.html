@@ -22,6 +22,16 @@ table.result th.asc::after{content:" ▲";font-size:10px}table.result th.desc::a
 .pager2 button{padding:2px 9px;background:transparent;color:var(--text);border:1px solid var(--border);border-radius:5px;font-size:12.5px}
 .pager2 button.on{background:var(--accent);border-color:var(--accent);color:var(--card)}
 .pager2 button:disabled{opacity:.4;cursor:default}.pager2 .psz{margin-left:auto}.pager2 select{width:auto;padding:2px 6px}
+.dl{display:inline-block;position:relative}.dl summary{list-style:none;cursor:pointer;color:var(--accent);font-size:13px;font-weight:400}
+.dl summary::-webkit-details-marker{display:none}
+.dl-menu{position:absolute;right:0;z-index:20;margin-top:4px;background:var(--card);border:1px solid var(--border);border-radius:8px;
+  box-shadow:0 6px 18px rgba(0,0,0,.2);padding:4px;display:flex;flex-direction:column;min-width:130px}
+.dl-menu button{background:transparent;color:var(--text);text-align:left;padding:6px 10px;border-radius:5px;font-size:13px}
+.dl-menu button:hover{background:var(--bg)}.dl-menu button:disabled{opacity:.6;cursor:wait}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);z-index:50;max-width:min(560px,90vw);padding:10px 14px;
+  border-radius:8px;background:var(--card);color:var(--text);border:1px solid var(--border);border-left:4px solid var(--good);
+  box-shadow:0 8px 24px rgba(0,0,0,.25);font-size:13px}
+#toast.bad{border-left-color:var(--bad)}
 .notes{margin-bottom:6px}.toolarge{border:1px solid var(--warn);background:var(--warn-bg);border-radius:8px;padding:10px 12px}
 .toolarge ul{margin:6px 0 0;padding-left:18px}.toolarge button{padding:3px 10px}
 #themeBtn{background:transparent;color:var(--text);border:1px solid var(--border);padding:4px 10px;font-size:13px}
@@ -179,6 +189,60 @@ function renderTable(box, data, opts) {
   });
   draw();
 }
+// ---- downloads: build on the server, fetch, check every byte arrived, then save.
+function dlName(h) {
+  let m = /filename\*=UTF-8''([^;]+)/i.exec(h || "");
+  if (m) { try { return decodeURIComponent(m[1]); } catch (e) {} }
+  m = /filename="?([^";]+)"?/i.exec(h || "");
+  return m ? m[1] : "download";
+}
+let toastTimer;
+function toast(msg, bad) {
+  let t = document.getElementById("toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 9000 : 5000);
+}
+async function downloadFile(url, body, btn) {
+  const label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Preparing…"; }
+  toast("Preparing your download… large results can take a while.");
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+                                body: JSON.stringify(body)});
+    if (!r.ok) {
+      let m = r.statusText || ("Error " + r.status);
+      try { m = (await r.json()).error || m; } catch (e) {}
+      toast(m, true); return;
+    }
+    const blob = await r.blob();                    // rejects if the connection breaks mid-way
+    const want = +r.headers.get("Content-Length");
+    if (want && blob.size !== want) throw new Error("incomplete");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = dlName(r.headers.get("Content-Disposition"));
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    const rows = r.headers.get("X-Row-Count");
+    toast(`Downloaded ${a.download}${rows ? " · " + nf(rows) + " rows" : ""}`);
+  } catch (e) {
+    toast("The download failed partway, so nothing was saved. Try again.", true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+// ⬇ Download menu. onPick(fmt, button) does the request. Empty when the user can't download.
+function downloadMenu(holder, onPick) {
+  if (!holder || !LIM.download.length) return;
+  holder.innerHTML = '<details class="dl"><summary title="Download every row">⬇ Download</summary><div class="dl-menu">' +
+    LIM.download.map(([k, label]) => `<button type="button" data-fmt="${k}">${esc(label)}</button>`).join("") + "</div></details>";
+  holder.onclick = e => {
+    const b = e.target.closest("button[data-fmt]"); if (!b) return;
+    onPick(b.dataset.fmt, b).finally(() => { const d = holder.querySelector("details"); if (d) d.open = false; });
+  };
+}
+document.addEventListener("click", e => {             // close open menus when clicking elsewhere
+  document.querySelectorAll("details.dl[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
 function tooLarge(el, data, opts) {
   el.innerHTML = `<div class="toolarge"><b>${esc(data.error)}</b>
     <div>Nothing was cut off. Choose how to continue:</div><ul>

@@ -173,7 +173,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       {% csrf_token %}<button class="ghost">Delete</button>
     </form>
     {% endif %}
-    <div class="card" style="margin-top:16px"><h3><span>Result</span><span class="muted" id="meta"></span></h3><div class="out" id="out"><span class="muted">Press Run to preview.</span></div></div>
+    <div class="card" style="margin-top:16px"><h3><span>Result</span><span class="muted"><span id="meta"></span> <span id="dlWrap"></span></span></h3><div class="out" id="out"><span class="muted">Press Run to preview.</span></div></div>
   </div>
 </div>
 {% endblock %}
@@ -400,6 +400,7 @@ function rerender() {
 ["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
 
 const READONLY = {{ readonly|yesno:"true,false" }};
+let lastRun = null;
 function run(opts) {
   if (READONLY) return runSaved();
   const confirmed = !!(opts && opts.confirm === true);
@@ -425,8 +426,17 @@ function run(opts) {
       }
       showHealth(d.health);
       lastData = d;
+      // Downloads use exactly what was last run (not whatever is typed afterwards).
+      if (!d.error || d.code === "too_large") {
+        lastRun = {sql: target.text, database: dbSel.value, limit: limitOn(), confirm_risk: confirmed,
+                   query_id: {{ obj.pk|default:"null" }}};
+        downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% url 'download_adhoc' %}", {...lastRun, fmt}, b));
+        const sum = $("dlWrap").querySelector("summary");
+        if (sum) sum.title = "Download every row of the query you last ran:\n" + target.text.slice(0, 300);
+      } else { $("dlWrap").innerHTML = ""; }
       if (!d.error) suggestColumns(d);
       render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
+        downloadHint: LIM.download.length ? "<li>Or use <b>⬇ Download</b> (top right of this box) to get every row as CSV or Excel.</li>" : "",
         onLimit: limitBox ? () => { limitBox.checked = true; limitBox.dispatchEvent(new Event("change")); run(); } : null});
       const ms = Math.round(performance.now() - t0);
       $("meta").textContent = d.error ? "" : `${(d.row_count ?? d.rows.length).toLocaleString()} row${d.row_count === 1 ? "" : "s"}` +
@@ -526,7 +536,10 @@ function runSaved() {
   fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
     .then(d => {
       if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
-      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25});
+      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
+        downloadHint: LIM.download.length ? "<li>Or use <b>⬇ Download</b> to get every row as CSV or Excel.</li>" : ""});
+      if (!d.error || d.code === "too_large")
+        downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% if obj %}{% url 'download_saved' obj.pk %}{% endif %}", {fmt}, b));
     })
     .catch(e => render(out, {error: String(e)}));
 }

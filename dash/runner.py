@@ -379,8 +379,9 @@ def run(sql, database=None, limit=False):
             "limited": bool(limit and not own_limit and len(rows) >= settings.LIMIT_ROWS)}
 
 
-def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000):
-    """Generator for downloads: yields the column list, then lists of cleaned rows. No row cap.
+def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000, clean=True):
+    """Generator for downloads: yields the column list, then lists of rows (JSON-safe when
+    clean=True, raw MySQL values otherwise). No row cap.
     The connection is closed (or the query killed) whenever the consumer stops early."""
     sql = check_sql(sql)
     if limit:
@@ -395,7 +396,7 @@ def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000):
                 rows = cur.fetchmany(batch)
                 if not rows:
                     break
-                yield [[_clean(v) for v in r] for r in rows]
+                yield [[_clean(v) for v in r] for r in rows] if clean else [list(r) for r in rows]
             conn.rollback()
             finished = True
         except pymysql.MySQLError as e:

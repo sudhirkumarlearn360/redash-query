@@ -59,6 +59,7 @@ class Query(models.Model):
             ("run_adhoc", "Can run SQL in the editor"),
             ("approve_query", "Can approve queries"),
             ("use_ai", "Can use AI analysis"),
+            ("download_data", "Can download query results"),
         ]
 
     def __str__(self):
@@ -210,3 +211,23 @@ class Widget(models.Model):
     @property
     def display_y(self):
         return self.y_col or self.query.y_col
+
+
+class DownloadLog(models.Model):
+    """Every download attempt: who, what, which format, how many rows, and whether it worked."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    query = models.ForeignKey(Query, null=True, blank=True, on_delete=models.SET_NULL)
+    database = models.CharField(max_length=64, blank=True)
+    sql = models.TextField()
+    sql_hash = models.CharField(max_length=64, blank=True, db_index=True)
+    fmt = models.CharField("format", max_length=8)
+    rows = models.PositiveIntegerField(default=0)
+    bytes = models.PositiveBigIntegerField(default=0)
+    duration_ms = models.PositiveIntegerField(default=0)
+    ok = models.BooleanField(default=False)
+    error = models.TextField(blank=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created"]

@@ -36,6 +36,21 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 - Values are exact: big integers, long decimals, `NULL`, binary (shown as `0x…`) and Unicode.
 - Duplicate column names (`SELECT a.id, b.id`) become `id`, `id_2`.
 
+## Downloads
+**⬇ Download** gives the *full* result (no row cap) as **CSV, Excel, JSON, HTML or TSV**: in the
+editor (the query you last ran), on each dashboard widget, and on read-only query pages.
+- Needs the **Can download query results** permission: Analysts and Approvers have it, Viewers
+  don't (grant it per user or group in Admin). Heavy queries need approval first, as for running.
+- Every download is logged: **History → Downloads** and Admin → Download logs (read-only).
+- The file is built completely on the server and sent with its exact size, so a download either
+  arrives whole or fails with a message; a partial file is never saved.
+- CSV/TSV are UTF-8 with BOM (Excel shows Hindi correctly); text starting with `= + - @` gets a
+  leading `'` so spreadsheets don't run it as a formula. Excel keeps real numbers and dates, stores
+  15+ digit numbers as text, and lists anything it had to adjust on a **Notes** sheet.
+- Limits: `DOWNLOAD_TIMEOUT_MS` (5 min), `DOWNLOAD_MAX_MB` (1024), `DOWNLOAD_CONCURRENCY` (2 at
+  once per user), `DOWNLOAD_RATE_PER_HOUR` (60). A download holds one server worker while it is
+  built, so run enough gunicorn workers/threads in production.
+
 ## Large databases
 - Schemas are cached. A cheap check (every `SCHEMA_CHECK_SECONDS`, default 30) spots new, dropped or
   renamed tables and columns and reloads automatically; **↻** next to the database dropdown forces it now.

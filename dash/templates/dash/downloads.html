@@ -1,0 +1,34 @@
+{% extends "dash/base.html" %}
+{% block title %}Downloads{% endblock %}
+{% block content %}
+<h2 style="margin:0 0 12px">History</h2>
+<div class="tabs" style="margin-bottom:8px"><a href="{% url 'history' %}">Runs</a><a href="{% url 'download_history' %}" class="on">Downloads</a></div>
+{% include "dash/_tabs.html" with placeholder="Search SQL or query name…" show_status=True status_opts=status_opts %}
+<div class="card">
+  <table class="list">
+    <thead><tr><th>When</th><th>User</th><th>Format</th><th>Query / SQL</th><th>Result</th><th>Size</th><th>Time</th></tr></thead>
+    <tbody>
+    {% for d in page %}
+      <tr>
+        <td class="nw" title="{{ d.created }}">{{ d.created|timesince }} ago</td>
+        <td class="nw">{% if d.user == request.user %}<b>me</b>{% else %}{{ d.user.username|default:"—" }}{% endif %}</td>
+        <td class="nw">{{ d.fmt|upper }}</td>
+        <td>
+          {% if d.query %}<a href="{% url 'edit' d.query.pk %}" class="muted">{{ d.query.name }}</a>{% endif %}
+          <div class="sql" title="Click to expand">{{ d.sql }}</div>
+        </td>
+        <td class="nw">{% if d.ok %}<span class="ok">✓ {{ d.rows }} rows</span>{% else %}<span class="bad" title="{{ d.error }}">✗ {{ d.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw">{% if d.ok %}{{ d.bytes|filesizeformat }}{% else %}—{% endif %}</td>
+        <td class="nw">{{ d.duration_ms }} ms</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="7" class="muted">No downloads yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% include "dash/_pager.html" %}
+</div>
+{% endblock %}
+{% block js %}
+<script>document.querySelectorAll(".sql").forEach(el => el.onclick = () => el.classList.toggle("open"));</script>
+{% endblock %}

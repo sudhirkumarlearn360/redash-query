@@ -1,5 +1,7 @@
 import json
+import tempfile
 import time
+from datetime import timedelta
 
 from django import forms
 from django.conf import settings
@@ -10,12 +12,12 @@ from django.core.paginator import Paginator
 from django.db.models import Count, Q
 from django.urls import reverse
 from django.contrib import messages
-from django.http import HttpResponseForbidden, JsonResponse
+from django.http import FileResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import ai, analyzer, approvals, dashboards, runner
-from .models import LEVELS, UNESTIMATED, Dashboard, Query, QueryAnalysis, QueryReview, QueryRun, Widget, \
+from . import ai, analyzer, approvals, dashboards, export, runner
+from .models import LEVELS, UNESTIMATED, Dashboard, DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, Widget, \
     fingerprint, is_heavy
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
@@ -358,6 +360,24 @@ def history(request):
     })
 
 
+@login_required
+def download_history(request):
+    if not _is_analyst(request.user):
+        return HttpResponseForbidden("Download history shows everyone's SQL, so it needs Analyst rights.")
+    scope, qs = _scope(request, DownloadLog.objects.select_related("user", "query"), "user")
+    status = request.GET.get("status", "")
+    if status in ("ok", "error"):
+        qs = qs.filter(ok=(status == "ok"))
+    search = request.GET.get("q", "").strip()
+    if search:
+        qs = qs.filter(Q(sql__icontains=search) | Q(query__name__icontains=search))
+    page = Paginator(qs, 50).get_page(request.GET.get("page"))
+    return render(request, "dash/downloads.html", {
+        "page": page, "scope": scope, "scopes": SCOPES, "status": status, "search": search,
+        "status_opts": [("", "Any"), ("ok", "Succeeded"), ("error", "Failed")],
+    })
+
+
 def can_change(user, query):
     """Owners and staff can change a query; everyone else can view, run and copy it."""
     return user.is_staff or query.owner_id == user.id
@@ -583,3 +603,101 @@ def analyze_ai(request):
         return JsonResponse({"error": str(e)}, status=e.status)
     except runner.QueryError as e:
         return JsonResponse({"error": str(e)}, status=400)
+
+
+# ---------------------------------------------------------------- downloads
+def _download_slot(user):
+    """At most DOWNLOAD_CONCURRENCY downloads at once per user. -> release() or None when full."""
+    key = f"sd:dl-active:{user.pk}"
+    cache.add(key, 0, 900)                       # expires on its own if a worker dies mid-download
+    try:
+        active = cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, 900)
+        active = 1
+    if active > settings.DOWNLOAD_CONCURRENCY:
+        cache.decr(key)
+        return None
+
+    def release():
+        try:
+            cache.decr(key)
+        except ValueError:
+            pass
+    return release
+
+
+def _download(request, sql, database, fmt, limit=False, query=None, name="query"):
+    """Build the full result into a temp file, then send it with an exact Content-Length, so a
+    download arrives complete or fails visibly. Every attempt is logged."""
+    if fmt not in export.FORMATS or (fmt == "xlsx" and not export.xlsx_available()):
+        return JsonResponse({"error": "Pick CSV, Excel, JSON, HTML or TSV."}, status=400)
+    since = timezone.now() - timedelta(hours=1)
+    if DownloadLog.objects.filter(user=request.user, created__gte=since).count() >= settings.DOWNLOAD_RATE_PER_HOUR:
+        return JsonResponse({"error": f"Download limit reached ({settings.DOWNLOAD_RATE_PER_HOUR} per hour). "
+                                      "Try again later."}, status=429)
+    release = _download_slot(request.user)
+    if release is None:
+        return JsonResponse({"error": f"You already have {settings.DOWNLOAD_CONCURRENCY} downloads running. "
+                                      "Wait for one to finish."}, status=429)
+    log = DownloadLog(user=request.user, query=query, database=database or "", sql=sql,
+                      sql_hash=fingerprint(database or None, sql), fmt=fmt)
+    start = time.monotonic()
+    tmp = tempfile.NamedTemporaryFile(prefix="simpledash-", suffix="." + export.FORMATS[fmt][1])
+    try:
+        counter = export.write(fmt, runner.stream(sql, database or None, limit=limit, clean=False), tmp, title=name)
+        log.rows, log.bytes, log.ok = counter.rows, counter.bytes, True
+    except (runner.QueryError, export.ExportError) as e:
+        tmp.close()                               # deletes the partial file
+        log.error = str(e)
+        return JsonResponse({"error": str(e)}, status=400)
+    except Exception as e:                        # never leave the slot taken or the attempt unlogged
+        tmp.close()
+        log.error = f"Unexpected error: {e.__class__.__name__}"
+        raise
+    finally:
+        log.duration_ms = int((time.monotonic() - start) * 1000)
+        log.save()
+        release()
+    tmp.seek(0)
+    content_type, ext, _ = export.FORMATS[fmt]
+    resp = FileResponse(tmp, as_attachment=True, filename=export.filename(name, ext), content_type=content_type)
+    resp["X-Row-Count"] = str(log.rows)
+    resp["Cache-Control"] = "no-store"
+    return resp
+
+
+@login_required
+@require_POST
+def download_adhoc(request):
+    """Editor download: the SQL that was last run, all rows (or the 'Limit N' rows)."""
+    if not _is_analyst(request.user) or not request.user.has_perm("dash.download_data"):
+        return JsonResponse({"error": "You don't have permission to download data."}, status=403)
+    body = _json_body(request)
+    if body is None:
+        return JsonResponse({"error": "Send a JSON object."}, status=400)
+    sql, db, limit = body.get("sql", ""), body.get("database") or "", body.get("limit") is True
+    query_id = _int(body.get("query_id"))
+    query = Query.objects.filter(pk=query_id).first() if query_id else None
+    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit)
+    if verdict in (approvals.NEEDS_APPROVAL, approvals.NEEDS_CONFIRM):
+        return JsonResponse({"error": "Heavy query: it needs approval before it can run or be downloaded.",
+                             verdict: True, "health": analyzer.public(health)}, status=409)
+    name = query.name if query and query.fingerprint == fingerprint(db, sql) else "query"
+    return _download(request, sql, db, body.get("fmt", ""), limit=limit, query=query, name=name)
+
+
+@login_required
+@require_POST
+def download_saved(request, pk):
+    """Saved query / dashboard widget download: always the full, fresh result."""
+    q = get_object_or_404(Query, pk=pk)
+    if not request.user.has_perm("dash.download_data"):
+        return JsonResponse({"error": "You don't have permission to download data."}, status=403)
+    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False)
+    approvals.record_health(q, health["level"])
+    if verdict != approvals.OK:
+        return JsonResponse({"error": f"Heavy query ({health['label']}): it can be downloaded once an approver "
+                                      "approves it.", "needs_approval": True}, status=409)
+    body = _json_body(request) or {}
+    return _download(request, q.sql, q.database, body.get("fmt", ""), query=q, name=q.name)

@@ -1,7 +1,7 @@
 from django.contrib import admin
 
 from . import approvals
-from .models import Dashboard, Query, QueryAnalysis, QueryReview, QueryRun, Widget
+from .models import Dashboard, DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, Widget
 
 
 @admin.register(Query)
@@ -56,3 +56,20 @@ class DashboardAdmin(admin.ModelAdmin):
     list_filter = ["published"]
     search_fields = ["name", "description"]
     inlines = [WidgetInline]
+
+
+@admin.register(DownloadLog)
+class DownloadLogAdmin(admin.ModelAdmin):
+    """Audit log: read-only."""
+    list_display = ["created", "user", "fmt", "rows", "bytes", "ok", "query"]
+    list_filter = ["fmt", "ok"]
+    search_fields = ["sql", "user__username", "query__name"]
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False

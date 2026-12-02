@@ -98,7 +98,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
     <h3>
       <span>{% if editing %}<span class="handle" title="Drag to move">⠿</span>{% endif %}{{ w.display_title }}</span>
       <span class="tools muted">
-        {% if ok %}<span class="age"></span> · <a href="#" class="refresh" title="Run again now">↻</a> · {% endif %}
+        {% if ok %}<span class="age"></span> · <a href="#" class="refresh" title="Run again now">↻</a> · {% if can_download %}<span class="dlw" data-url="{% url 'download_saved' w.query_id %}"></span> · {% endif %}{% endif %}
         <a href="{% url 'edit' w.query_id %}" title="Open the query">query ↗</a>
       </span>
     </h3>
@@ -163,7 +163,8 @@ function load(card, refresh) {
       card.classList.add("pending");
       el.innerHTML = `<div class="empty">⏳ ${esc(d.error)}</div>`; age.textContent = ""; return;
     }
-    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10});
+    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10,
+      downloadHint: LIM.download.length ? "<li>Use <b>⬇ Download</b> on this widget to get every row.</li>" : ""});
     columnNote(el, d);
     age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
   }).catch(e => { render(el, {error: "Couldn't load: " + String(e)}); age.textContent = ""; });
@@ -182,6 +183,7 @@ function loadMany(list, refresh) {
   });
 }
 const cards = () => [...document.querySelectorAll(".widget")];
+document.querySelectorAll(".dlw").forEach(h => downloadMenu(h, (fmt, b) => downloadFile(h.dataset.url, {fmt}, b)));
 loadMany(cards(), false);
 cards().forEach(card => {
   const r = card.querySelector(".refresh");

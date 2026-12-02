@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import Client, TestCase, override_settings
 
-from .models import Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
+from .models import DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "tests"}}
@@ -1155,3 +1155,195 @@ class TooLargeApiTests(TestCase):
             self.client.get(f"/api/query/{q.pk}/", HTTP_HOST="localhost")
             self.client.get(f"/api/query/{q.pk}/", HTTP_HOST="localhost")
         self.assertEqual(run.call_count, 2)
+
+
+def fake_stream(columns, rows, fail_after=None):
+    """Stand-in for runner.stream(): columns, then one batch per 2 rows; optionally fail midway."""
+    def gen(*args, **kwargs):
+        yield list(columns)
+        for i in range(0, len(rows), 2):
+            if fail_after is not None and i >= fail_after:
+                raise QueryError("Lost the connection to the database while running. Try again.")
+            yield [list(r) for r in rows[i:i + 2]]
+    return gen
+
+
+class ExportTests(TestCase):
+    def _write(self, fmt, columns, rows, **kw):
+        import io
+        from . import export
+        buf = io.BytesIO()
+        counter = export.write(fmt, fake_stream(columns, rows)(), buf, **kw)
+        return buf.getvalue(), counter
+
+    def test_csv_round_trip_unicode_formulas_and_nulls(self):
+        import csv
+        import decimal
+        rows = [["=SUM(A1:A9)", "नमस्ते", None, -5, "-5", decimal.Decimal("12345678901234567890.12"), "a\nb"],
+                ["+cmd", "@x", "", 7, "plain", decimal.Decimal("1.50"), "q\"uote"]]
+        data, counter = self._write("csv", ["f", "hindi", "n", "num", "numstr", "dec", "multi"], rows)
+        self.assertTrue(data.startswith("﻿".encode()))                  # BOM for Excel
+        back = list(csv.reader(data.decode("utf-8-sig").splitlines(keepends=True)))
+        self.assertEqual(back[0], ["f", "hindi", "n", "num", "numstr", "dec", "multi"])
+        self.assertEqual(back[1], ["'=SUM(A1:A9)", "नमस्ते", "", "-5", "-5", "12345678901234567890.12", "a\nb"])
+        self.assertEqual(back[2], ["'+cmd", "'@x", "", "7", "plain", "1.50", 'q"uote'])
+        self.assertEqual(counter.rows, 2)
+
+    def test_tsv_uses_tabs(self):
+        data, _ = self._write("tsv", ["a", "b"], [["x\ty", 1]])
+        self.assertIn(b"a\tb", data)
+        self.assertIn(b'"x\ty"\t1', data)
+
+    def test_json_is_valid_and_keeps_precision(self):
+        import decimal
+        data, _ = self._write("json", ["id", "big", "dec", "t"],
+                              [[1, 2 ** 63 - 1, decimal.Decimal("12345678901234567890.12"), "न"], [2, None, None, None]])
+        rows = json.loads(data)
+        self.assertEqual(rows[0], {"id": 1, "big": "9223372036854775807", "dec": "12345678901234567890.12", "t": "न"})
+        self.assertEqual(rows[1]["big"], None)
+        self.assertEqual(json.loads(self._write("json", ["a"], [])[0]), [])
+
+    def test_html_escapes_everything(self):
+        data, _ = self._write("html", ["<b>col</b>"], [["<script>alert(1)</script>"], [None]], title="<i>x</i>")
+        text = data.decode()
+        self.assertNotIn("<script>alert", text)
+        self.assertNotIn("<b>col</b>", text)
+        self.assertIn("&lt;script&gt;", text)
+        self.assertIn("NULL", text)
+
+    def test_xlsx_keeps_types_and_never_runs_formulas(self):
+        import datetime
+        import decimal
+        import io
+        from openpyxl import load_workbook
+        rows = [["=1+1", 12345678901234567, datetime.date(2026, 1, 2), decimal.Decimal("2.50"), 42, "x\x01y", "L" * 40000],
+                ["ok", 5, None, None, None, None, None]]
+        data, counter = self._write("xlsx", ["formula", "bigint", "day", "dec", "n", "ctrl", "long"], rows)
+        wb = load_workbook(io.BytesIO(data))
+        ws = wb["Result"]
+        cells = [c for c in next(ws.iter_rows(min_row=2, max_row=2))]
+        self.assertEqual((cells[0].value, cells[0].data_type), ("=1+1", "s"))     # text, not a formula
+        self.assertEqual(cells[1].value, "12345678901234567")                     # too many digits: text
+        self.assertEqual(cells[2].value.date(), datetime.date(2026, 1, 2))        # real date
+        self.assertEqual((cells[3].value, cells[4].value), (2.5, 42))             # real numbers
+        self.assertEqual(cells[5].value, "xy")
+        self.assertTrue(cells[6].value.endswith("…[cut: use CSV]") and len(cells[6].value) <= 32767)
+        notes = " ".join(str(c.value) for row in wb["Notes"].iter_rows() for c in row)
+        self.assertIn("15 digits", notes)
+        self.assertIn("32,767", notes)
+        self.assertIn("control characters", notes)
+        self.assertEqual(counter.rows, 2)
+
+    @override_settings(DOWNLOAD_MAX_MB=0)
+    def test_size_limit(self):
+        from . import export
+        with self.assertRaises(export.ExportError):
+            self._write("csv", ["a"], [["x" * 100]])
+
+    def test_filename_is_safe(self):
+        from . import export
+        name = export.filename('Daily "signups" / नमस्ते <x>', "csv")
+        self.assertRegex(name, r"^Daily signups नमस्ते x_\d{8}-\d{4}\.csv$")
+        self.assertTrue(export.filename("", "json").startswith("query_"))
+        self.assertLessEqual(len(export.filename("a" * 500, "csv")), 80 + 18)
+
+
+@override_settings(CACHES=LOCMEM)
+class DownloadViewTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from . import analyzer
+        p = patch.object(analyzer, "analyze", side_effect=fake_analyze)
+        p.start()
+        self.addCleanup(p.stop)
+        self.viewer = User.objects.create_user("v", password="pw")
+        self.viewer.groups.add(Group.objects.get(name="Viewers"))
+        self.analyst = User.objects.create_user("a", password="pw")
+        self.analyst.groups.add(Group.objects.get(name="Analysts"))
+        self.q = Query.objects.create(name="Signups", sql="SELECT 1", owner=self.analyst, health_level="fast")
+
+    def post(self, user, url, body):
+        c = Client()
+        c.force_login(user)
+        return c.post(url, json.dumps(body), content_type="application/json", HTTP_HOST="localhost")
+
+    def stream(self, **kw):
+        from . import runner
+        return patch.object(runner, "stream", side_effect=fake_stream(["id", "name"], [[1, "a"], [2, "b"], [3, "c"]], **kw))
+
+    def test_viewer_without_permission_is_refused(self):
+        with self.stream():
+            self.assertEqual(self.post(self.viewer, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"}).status_code, 403)
+            self.assertEqual(self.post(self.viewer, f"/api/query/{self.q.pk}/download/", {"fmt": "csv"}).status_code, 403)
+        c = Client()
+        c.force_login(self.analyst)
+        self.assertEqual(c.get(f"/api/query/{self.q.pk}/download/", HTTP_HOST="localhost").status_code, 405)
+        self.assertEqual(DownloadLog.objects.count(), 0)
+
+    def test_analyst_downloads_every_format_and_each_is_logged(self):
+        from . import export
+        for fmt, _label in export.available_formats():
+            with self.stream():
+                r = self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": fmt})
+            self.assertEqual(r.status_code, 200, fmt)
+            self.assertIn("attachment", r["Content-Disposition"])
+            self.assertEqual(r["X-Row-Count"], "3")
+            self.assertEqual(int(r["Content-Length"]), len(b"".join(r.streaming_content)), fmt)
+        logs = DownloadLog.objects.all()
+        self.assertEqual(logs.count(), len(export.available_formats()))
+        self.assertTrue(all(lg.ok and lg.rows == 3 and lg.user == self.analyst for lg in logs))
+
+    def test_saved_query_download_uses_its_name_and_viewer_can_be_granted(self):
+        from django.contrib.auth.models import Permission
+        self.viewer.user_permissions.add(Permission.objects.get(codename="download_data"))
+        self.viewer = User.objects.get(pk=self.viewer.pk)
+        with self.stream():
+            r = self.post(self.viewer, f"/api/query/{self.q.pk}/download/", {"fmt": "json"})
+        self.assertEqual(r.status_code, 200)
+        self.assertIn("Signups_", r["Content-Disposition"])
+        self.assertEqual(DownloadLog.objects.get().query, self.q)
+
+    def test_heavy_queries_need_approval_to_download(self):
+        heavy = Query.objects.create(name="H", sql="SELECT * FROM big", owner=self.analyst, health_level="choke")
+        with self.stream():
+            self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT * FROM big", "fmt": "csv"})
+                             .status_code, 409)
+            self.assertEqual(self.post(self.analyst, f"/api/query/{heavy.pk}/download/", {"fmt": "csv"}).status_code, 409)
+
+    def test_failure_midway_is_an_error_not_a_partial_file(self):
+        with self.stream(fail_after=2):
+            r = self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"})
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("Lost the connection", r.json()["error"])
+        log = DownloadLog.objects.get()
+        self.assertFalse(log.ok)
+        self.assertIn("Lost the connection", log.error)
+
+    def test_bad_format_and_body(self):
+        self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "exe"}).status_code, 400)
+        c = Client()
+        c.force_login(self.analyst)
+        self.assertEqual(c.post("/api/download/", "[1]", content_type="application/json", HTTP_HOST="localhost")
+                         .status_code, 400)
+
+    @override_settings(DOWNLOAD_RATE_PER_HOUR=1)
+    def test_hourly_limit(self):
+        with self.stream():
+            self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"}).status_code, 200)
+            self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"}).status_code, 429)
+
+    @override_settings(DOWNLOAD_CONCURRENCY=0)
+    def test_concurrency_limit(self):
+        with self.stream():
+            self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"}).status_code, 429)
+
+    def test_slot_is_released_after_each_download(self):
+        from django.core.cache import cache
+        with self.stream():
+            for _ in range(3):
+                self.assertEqual(self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"})
+                                 .status_code, 200)
+        with self.stream(fail_after=0):
+            self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"})
+        self.assertEqual(cache.get(f"sd:dl-active:{self.analyst.pk}"), 0)

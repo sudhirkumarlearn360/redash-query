@@ -21,6 +21,7 @@ urlpatterns = [
     path("query/<int:pk>/add-to-dashboard/", views.add_to_dashboard, name="add_to_dashboard"),
     path("queries/", views.query_list, name="queries"),
     path("history/", views.history, name="history"),
+    path("history/downloads/", views.download_history, name="download_history"),
     path("query/new/", views.edit, name="new"),
     path("query/<int:pk>/", views.edit, name="edit"),
     path("query/<int:pk>/delete/", views.delete, name="delete"),
@@ -31,6 +32,8 @@ urlpatterns = [
     path("api/analyze/", views.analyze, name="analyze"),
     path("api/analyze/ai/", views.analyze_ai, name="analyze_ai"),
     path("api/query/<int:pk>/", views.run_saved, name="run_saved"),
+    path("api/query/<int:pk>/download/", views.download_saved, name="download_saved"),
+    path("api/download/", views.download_adhoc, name="download_adhoc"),
     path("api/databases/", views.databases, name="databases"),
     path("api/schema/<str:db>/", views.schema, name="schema"),
 ]
