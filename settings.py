@@ -63,6 +63,9 @@ TARGET_DB = {
     "password": env("MYSQL_PASSWORD", ""),
     "database": env("MYSQL_DB") or None,
 }
+# Optional: only these databases appear in the sidebar / can be selected (comma-separated).
+# Real isolation comes from MySQL grants on MYSQL_USER.
+ALLOWED_DATABASES = {d.strip() for d in env("ALLOWED_DATABASES", "").split(",") if d.strip()}
 MAX_ROWS = int(env("MAX_ROWS", "1000"))
 QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
 SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))

@@ -11,6 +11,16 @@ from django.core.cache import cache
 ALLOWED = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"}
 # Already ends with LIMIT n / LIMIT n, m / LIMIT n OFFSET m?
 ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
+# Things a SELECT can still do that are not "read a table": file access, locks,
+# MySQL-only executable comments, and the server's own system schemas.
+FORBIDDEN = [
+    (re.compile(r"/\*!"), "MySQL executable comments (/*! ... */) are not allowed."),
+    (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
+    (re.compile(r"\bload_file\s*\(", re.I), "Reading server files is not allowed."),
+    (re.compile(r"\bfor\s+(update|share)\b|\block\s+in\s+share\s+mode\b", re.I), "Locking reads are not allowed."),
+    (re.compile(r"\b(get_lock|release_lock|sleep|benchmark)\s*\(", re.I), "That function is not allowed."),
+    (re.compile(r"`?\b(mysql|performance_schema|sys)\b`?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
+]
 
 
 class QueryError(Exception):
@@ -25,6 +35,9 @@ def check_sql(sql):
     keyword = first.value.upper() if first else ""
     if keyword not in ALLOWED:
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
+    for pattern, message in FORBIDDEN:
+        if pattern.search(sql):
+            raise QueryError(message)
     return statements[0].value.strip().rstrip(";")
 
 
@@ -43,6 +56,9 @@ SYSTEM_DBS = {"information_schema", "mysql", "performance_schema", "sys"}
 
 def _connect(database=None):
     cfg = dict(settings.TARGET_DB)
+    if not settings.DEBUG and cfg["user"] == "root":
+        # Fail closed: the SQL checks are a safety net, MySQL grants are the real guard.
+        raise QueryError("Refusing to run as MySQL root with DEBUG off. Set MYSQL_USER to a read-only user.")
     if database:
         cfg["database"] = database
     try:
@@ -67,7 +83,9 @@ def _meta(sql, params=()):
 def list_databases(refresh=False):
     if not refresh and (dbs := cache.get("sd:dbs")) is not None:
         return dbs
-    dbs = [r[0] for r in _meta("SHOW DATABASES") if r[0] not in SYSTEM_DBS]
+    allowed = settings.ALLOWED_DATABASES
+    dbs = [r[0] for r in _meta("SHOW DATABASES")
+           if r[0] not in SYSTEM_DBS and (not allowed or r[0] in allowed)]
     cache.set("sd:dbs", dbs, settings.SCHEMA_CACHE_SECONDS)
     return dbs
 

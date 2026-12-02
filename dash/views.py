@@ -8,7 +8,7 @@ from django.core.cache import cache
 from django.utils import timezone
 from django.core.paginator import Paginator
 from django.db.models import Q
-from django.http import JsonResponse
+from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
@@ -96,24 +96,37 @@ def history(request):
     })
 
 
+def can_change(user, query):
+    """Owners and staff can change a query; everyone else can view, run and copy it."""
+    return user.is_staff or query.owner_id == user.id
+
+
 @login_required
 def edit(request, pk=None):
     obj = get_object_or_404(Query, pk=pk) if pk else None
+    editable = obj is None or can_change(request.user, obj)
     initial = {} if obj else {"sql": request.GET.get("sql", ""), "database": request.GET.get("db", "")}
-    form = QueryForm(request.POST or None, instance=obj, initial=initial)
+    # Someone else's query: the form saves a new copy owned by the current user.
+    form = QueryForm(request.POST or None, instance=obj if editable else None,
+                     initial=initial if editable else QueryForm(instance=obj).initial)
     if request.method == "POST" and form.is_valid():
         q = form.save(commit=False)
-        if not q.owner_id:
+        if not editable:
+            q.pk = None
+        if not q.owner_id or not editable:
             q.owner = request.user
         q.save()
         return redirect("dashboard")
-    return render(request, "dash/edit.html", {"form": form, "obj": obj})
+    return render(request, "dash/edit.html", {"form": form, "obj": obj, "editable": editable})
 
 
 @login_required
 @require_POST
 def delete(request, pk):
-    get_object_or_404(Query, pk=pk).delete()
+    q = get_object_or_404(Query, pk=pk)
+    if not can_change(request.user, q):
+        return HttpResponseForbidden("Only the owner or an admin can delete this query.")
+    q.delete()
     return redirect("dashboard")
 
 

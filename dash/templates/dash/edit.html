@@ -62,9 +62,12 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <div><label>Position</label>{{ form.position }}</div>
       </div>
       <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
-      <button type="button" id="run">▶ Run</button> <button type="submit">Save</button>
+      <button type="button" id="run">▶ Run</button>
+      {% if editable %}<button type="submit">Save</button>
+      {% else %}<button type="submit">Save as my copy</button>
+      <span class="muted">Owned by {{ obj.owner.username|default:"someone else" }}. Saving creates your own copy.</span>{% endif %}
     </form>
-    {% if obj %}
+    {% if obj and editable %}
     <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?')" style="margin-top:8px">
       {% csrf_token %}<button class="ghost">Delete</button>
     </form>

@@ -43,6 +43,21 @@ class HistoryAndScopeTests(TestCase):
         self.assertEqual(run.sql, "DROP TABLE x")
         self.assertFalse(run.ok)
 
+    def test_cannot_delete_or_overwrite_others_query(self):
+        theirs = Query.objects.get(name="other-q")
+        r = self.client.post(f"/query/{theirs.pk}/delete/", HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 403)
+        self.client.post(f"/query/{theirs.pk}/", {"name": "hijack", "sql": "SELECT 9", "chart": "table",
+                                                   "position": 0}, HTTP_HOST="localhost")
+        theirs.refresh_from_db()
+        self.assertEqual((theirs.name, theirs.owner), ("other-q", self.other))   # untouched
+        self.assertEqual(Query.objects.get(name="hijack").owner, self.me)         # saved as my copy
+
+    def test_owner_can_delete(self):
+        mine = Query.objects.get(name="mine-q")
+        self.client.post(f"/query/{mine.pk}/delete/", HTTP_HOST="localhost")
+        self.assertFalse(Query.objects.filter(pk=mine.pk).exists())
+
     def test_new_query_owned_by_creator(self):
         self.client.post("/query/new/", {"name": "n", "sql": "SELECT 1", "chart": "table", "position": 0},
                          HTTP_HOST="localhost")
@@ -74,6 +89,18 @@ class CheckSqlTests(TestCase):
         for sql in ["DELETE FROM t", "UPDATE t SET a=1", "DROP TABLE t", "INSERT INTO t VALUES (1)"]:
             with self.assertRaises(QueryError):
                 check_sql(sql)
+
+    def test_blocks_file_access_locks_and_system_schemas(self):
+        for sql in ["SELECT 1 INTO OUTFILE '/tmp/x'", "SELECT * FROM t INTO DUMPFILE '/tmp/y'",
+                    "SELECT LOAD_FILE('/etc/passwd')", "SELECT 1 /*!50000 INTO OUTFILE '/tmp/z' */",
+                    "SELECT * FROM t FOR UPDATE", "SELECT * FROM t LOCK IN SHARE MODE",
+                    "SELECT SLEEP(100)", "SELECT * FROM mysql.user", "SELECT * FROM `mysql`.`user`",
+                    "SELECT * FROM performance_schema.threads", "SELECT * FROM sys.version"]:
+            with self.assertRaises(QueryError, msg=sql):
+                check_sql(sql)
+
+    def test_information_schema_still_allowed(self):
+        check_sql("SELECT table_name FROM information_schema.tables")
 
     def test_blocks_multiple_statements(self):
         with self.assertRaises(QueryError):
