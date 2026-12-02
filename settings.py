@@ -71,3 +71,6 @@ MAX_ROWS = int(env("MAX_ROWS", "1000"))
 QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
 SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))
 RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))
+# Health check: estimated rows MySQL must read before a query counts as slow / dangerous.
+HEALTH_WARN_ROWS = int(env("HEALTH_WARN_ROWS", "1000000"))
+HEALTH_DANGER_ROWS = int(env("HEALTH_DANGER_ROWS", "20000000"))

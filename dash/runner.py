@@ -200,3 +200,54 @@ def run(sql, database=None):
     truncated = len(rows) > settings.MAX_ROWS
     rows = [[_clean(v) for v in r] for r in rows[: settings.MAX_ROWS]]
     return {"columns": columns, "rows": rows, "truncated": truncated}
+
+
+def explain(sql, database=None, timeout_ms=5000):
+    """EXPLAIN FORMAT=JSON for a SELECT/WITH (planned, not executed). Returns (plan, sql_checked)
+    or (None, sql_checked) for statements that can't be explained."""
+    import json
+
+    checked = with_row_limit(check_sql(sql))
+    first = re.match(r"\s*([A-Za-z]+)", _mask(checked))
+    if not first or first.group(1).upper() not in ("SELECT", "WITH"):
+        return None, checked
+    if database and database not in list_databases():
+        raise QueryError(f"Unknown database: {database}")
+    conn = _connect(database)
+    try:
+        with conn.cursor() as cur:
+            cur.execute("SET SESSION TRANSACTION READ ONLY")
+            cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
+            cur.execute("START TRANSACTION READ ONLY")
+            cur.execute("EXPLAIN FORMAT=JSON " + checked)
+            row = cur.fetchone()
+            cur.execute("SELECT VERSION()")
+            version = cur.fetchone()[0]
+            conn.rollback()
+    except pymysql.MySQLError as e:
+        raise QueryError(str(e.args[-1]))
+    finally:
+        conn.close()
+    plan = json.loads(row[0])
+    plan["_mysql_version"] = version
+    return plan, checked
+
+
+def table_facts(database, table):
+    """Row estimate, size and indexes for one table (cached like the schema)."""
+    key = f"sd:facts:{database}:{table}"
+    if (facts := cache.get(key)) is not None:
+        return facts
+    info = _meta("SELECT table_rows, data_length + index_length FROM information_schema.tables "
+                 "WHERE table_schema = %s AND table_name = %s", (database, table))
+    if not info:
+        return None
+    idx = {}
+    for name, col, non_unique in _meta(
+            "SELECT index_name, column_name, non_unique FROM information_schema.statistics "
+            "WHERE table_schema = %s AND table_name = %s ORDER BY index_name, seq_in_index", (database, table)):
+        idx.setdefault(name, {"name": name, "columns": [], "unique": not non_unique})["columns"].append(col)
+    facts = {"table": table, "rows": int(info[0][0] or 0), "size_mb": round((info[0][1] or 0) / 1048576, 1),
+             "indexes": list(idx.values())}
+    cache.set(key, facts, settings.SCHEMA_CACHE_SECONDS)
+    return facts

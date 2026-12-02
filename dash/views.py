@@ -13,7 +13,7 @@ from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import approvals, runner
+from . import analyzer, approvals, runner
 from .models import Query, QueryReview, QueryRun, fingerprint
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
@@ -209,15 +209,20 @@ def run_adhoc(request):
     body = json.loads(request.body or "{}")
     sql, db = body.get("sql", ""), body.get("database") or ""
     query_id = body.get("query_id") if Query.objects.filter(pk=body.get("query_id") or 0).exists() else None
+    # Health gate: EXPLAIN first (cheap, cached). A query that would choke the DB needs explicit confirmation.
+    health = analyzer.public(analyzer.analyze(sql, db or None))
+    if health["level"] == "choke" and body.get("confirm_risk") is not True:
+        return JsonResponse({"needs_confirm": True, "health": health,
+                             "error": "Not run: this query looks too heavy. Review the warnings, then confirm."}, status=409)
     run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql, sql_hash=fingerprint(db, sql))
     start = time.monotonic()
     try:
         data = runner.run(sql, db or None)
         run.rows = len(data["rows"])
-        resp = JsonResponse(data)
+        resp = JsonResponse({**data, "health": health})
     except runner.QueryError as e:
         run.ok, run.error = False, str(e)
-        resp = JsonResponse({"error": str(e)}, status=400)
+        resp = JsonResponse({"error": str(e), "health": health}, status=400)
     run.duration_ms = int((time.monotonic() - start) * 1000)
     run.save()
     return resp
@@ -239,3 +244,13 @@ def run_saved(request, pk):
         data["fetched_at"] = timezone.now().isoformat()
         cache.set(key, data, settings.RESULT_CACHE_SECONDS)
     return JsonResponse(data)
+
+
+@login_required
+@require_POST
+def analyze(request):
+    """Built-in health check without running the query."""
+    if not _is_analyst(request.user):
+        return JsonResponse({"error": "You need Analyst rights."}, status=403)
+    body = json.loads(request.body or "{}")
+    return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None)))

@@ -1,0 +1,255 @@
+"""Built-in query health check: EXPLAIN the query (without running it), estimate how much
+work MySQL will do, and turn known anti-patterns into plain-language findings with fixes.
+
+Supports MySQL EXPLAIN JSON format v2 (MySQL 8.3+/9: iterator tree) and v1 (MySQL 5.7/8.0).
+All numbers are MySQL's own estimates, so the result is labelled as an estimate.
+"""
+import re
+
+from django.conf import settings
+from django.core.cache import cache
+
+from . import runner
+from .models import QueryRun, fingerprint
+
+LEVELS = ["fast", "moderate", "slow", "choke"]
+LABELS = {
+    "fast": ("Fast", "should finish in under a second"),
+    "moderate": ("Moderate", "may take a few seconds"),
+    "slow": ("Slow", "may take tens of seconds or more"),
+    "choke": ("Will choke", "likely to hit the time limit and put heavy load on the database"),
+}
+BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
+SMALL_TABLE = 10_000
+BIG_SORT = 100_000
+
+
+# ---------------------------------------------------------------- plan parsing
+def _v2_access(node):
+    a = node.get("access_type")
+    if a == "table":
+        return "full_scan"
+    if a == "index":
+        kind = node.get("index_access_type", "")
+        return {"index_scan": "index_scan", "index_range_scan": "range",
+                "dynamic_index_range_scan": "range"}.get(kind, "lookup")
+    return a or ""
+
+
+def _walk_v2(node, nodes, parent=None):
+    """Returns (rows_examined, rows_produced) for the subtree and fills `nodes`."""
+    children = node.get("inputs", [])
+    access = _v2_access(node)
+    rows = float(node.get("estimated_rows") or 0)
+    entry = {"op": node.get("operation", ""), "access": access, "rows": rows,
+             "table": node.get("table_name"), "schema": node.get("schema_name"),
+             "alias": node.get("alias"), "index": node.get("index_name"),
+             "filter_cols": [], "inner_of_loop": False, "blocking": access in BLOCKING}
+    if parent is not None and parent.get("access_type") == "filter":
+        entry["filter_cols"] = parent.get("filter_columns", [])
+    nodes.append(entry)
+    if not children:
+        return rows, rows
+    results = []
+    for i, child in enumerate(children):
+        before = len(nodes)
+        results.append(_walk_v2(child, nodes, node))
+        if node.get("join_algorithm") == "nested_loop" and i == 1:
+            for n in nodes[before:]:
+                n["inner_of_loop"] = True
+    if node.get("join_algorithm") == "nested_loop" and len(results) == 2:
+        (e_o, p_o), (e_i, _) = results
+        examined = e_o + max(p_o, 1) * e_i            # inner side runs once per outer row
+    else:
+        examined = sum(e for e, _ in results)
+    produced = rows or results[-1][1]
+    if access == "limit" and not _has_blocking(node):
+        e, p = results[0]
+        examined = min(examined, float(node.get("limit", 0)) * e / max(p, 1))   # stops early
+    return examined, produced
+
+
+def _has_blocking(node):
+    return any(_v2_access(c) in BLOCKING or _has_blocking(c) for c in node.get("inputs", []))
+
+
+V1_ACCESS = {"ALL": "full_scan", "index": "index_scan", "range": "range", "index_merge": "range"}
+
+
+def _walk_v1(obj, nodes, flags):
+    """Collect tables from a v1 plan. Returns rows examined."""
+    examined = 0.0
+    if isinstance(obj, dict):
+        if obj.get("using_filesort"):
+            flags["sort"] = True
+        if obj.get("using_temporary_table"):
+            flags["temp"] = True
+        if "nested_loop" in obj:
+            produced = 1.0
+            for i, item in enumerate(obj["nested_loop"]):
+                t = item.get("table", {})
+                per_scan = float(t.get("rows_examined_per_scan") or 0)
+                examined += per_scan * max(produced, 1)
+                _add_v1_table(t, nodes, inner=i > 0 and "using_join_buffer" not in t)
+                produced = float(t.get("rows_produced_per_join") or produced)
+                examined += _walk_v1({k: v for k, v in t.items() if k != "table_name"}, nodes, flags)
+            return examined
+        if "table" in obj and isinstance(obj["table"], dict):
+            t = obj["table"]
+            examined += float(t.get("rows_examined_per_scan") or 0)
+            _add_v1_table(t, nodes, inner=False)
+        for k, v in obj.items():
+            if k not in ("table", "nested_loop"):
+                examined += _walk_v1(v, nodes, flags)
+    elif isinstance(obj, list):
+        for v in obj:
+            examined += _walk_v1(v, nodes, flags)
+    return examined
+
+
+def _add_v1_table(t, nodes, inner):
+    cond = t.get("attached_condition", "")
+    alias = t.get("table_name")
+    cols = re.findall(r"`[^`]+`\.`" + re.escape(alias or "") + r"`\.`([^`]+)`", cond) if alias else []
+    nodes.append({"op": f"{t.get('access_type')} on {alias}", "access": V1_ACCESS.get(t.get("access_type"), "lookup"),
+                  "rows": float(t.get("rows_examined_per_scan") or 0), "table": None, "schema": None,
+                  "alias": alias, "index": t.get("key"), "filter_cols": cols, "inner_of_loop": inner,
+                  "blocking": False})
+
+
+def parse_plan(plan, masked_sql=""):
+    """-> {'format', 'examined', 'nodes', 'sort', 'temp'}"""
+    nodes = []
+    if "query_plan" in plan:                                 # v2
+        examined, _ = _walk_v2(plan["query_plan"], nodes)
+        return {"format": "v2", "examined": examined, "nodes": nodes,
+                "sort": any(n["access"] == "sort" for n in nodes),
+                "temp": any("temporary" in n["op"].lower() for n in nodes)}
+    flags = {"sort": False, "temp": False}                   # v1
+    examined = _walk_v1(plan.get("query_block", plan), nodes, flags)
+    m = re.search(r"\blimit\s+(\d+)\s*$", masked_sql.strip(), re.I)
+    if m and not re.search(r"\b(order|group)\s+by\b|\bdistinct\b", masked_sql, re.I) and not flags["sort"]:
+        examined = min(examined, float(m.group(1)) * 10)     # no sort: MySQL stops near the LIMIT
+    return {"format": "v1", "examined": examined, "nodes": nodes, **flags}
+
+
+# ---------------------------------------------------------------- SQL text rules
+def _aliases(masked):
+    """alias -> table from FROM/JOIN clauses (needed for v1, which only reports aliases)."""
+    out = {}
+    for m in re.finditer(r"\b(?:from|join)\s+`?([\w$]+)`?(?:\s*\.\s*`?([\w$]+)`?)?(?:\s+(?:as\s+)?`?([\w$]+)`?)?",
+                         masked, re.I):
+        table = m.group(2) or m.group(1)
+        out[table] = table
+        alias = m.group(3)
+        if alias and alias.upper() not in {"WHERE", "JOIN", "LEFT", "RIGHT", "INNER", "ON", "GROUP", "ORDER",
+                                           "LIMIT", "CROSS", "STRAIGHT_JOIN", "NATURAL", "USING", "HAVING", "UNION"}:
+            out[alias] = table
+    return out
+
+
+def _text_findings(sql, masked):
+    found = []
+    where = re.split(r"\bwhere\b", masked, maxsplit=1, flags=re.I)
+    where = where[1] if len(where) > 1 else ""
+    for m in re.finditer(r"\blike\s+'", masked, re.I):
+        if sql[m.end():m.end() + 1] == "%":
+            found.append(("warn", "LIKE starts with %",
+                          "A pattern like LIKE '%text' can't use an index, so MySQL reads every row.",
+                          "Use a prefix match (LIKE 'text%'), or a FULLTEXT index with MATCH … AGAINST."))
+            break
+    if re.search(r"\b(date|year|month|day|lower|upper|trim|substr|substring|left|right|date_format|ifnull|coalesce|cast)"
+                 r"\s*\(\s*[`\w.]+[^()]*\)\s*(=|<|>|!=|<>|\bin\b|\bbetween\b|\blike\b)", where, re.I):
+        found.append(("warn", "Function applied to a column in WHERE",
+                      "Wrapping a column in a function (e.g. DATE(created_at) = …) stops MySQL using its index.",
+                      "Compare the bare column with a range: created_at >= '2026-01-01' AND created_at < '2026-01-02'."))
+    if re.search(r"\bor\b", where, re.I):
+        found.append(("info", "OR in the WHERE clause",
+                      "OR across different columns often prevents index use.",
+                      "If it's slow, try IN (…) for one column, or split into two queries joined with UNION."))
+    if re.search(r"\bselect\s+(distinct\s+)?\*", masked, re.I):
+        found.append(("info", "SELECT *",
+                      "Reading every column moves more data than needed.",
+                      "List only the columns you use."))
+    return found
+
+
+# ---------------------------------------------------------------- main entry
+def analyze(sql, database=None):
+    """Health check for one statement. Cached per SQL+database fingerprint."""
+    fp = fingerprint(database, sql)
+    key = f"sd:analysis:{fp}"
+    result = cache.get(key)
+    if result is None:
+        result = _analyze(sql, database)
+        cache.set(key, result, settings.SCHEMA_CACHE_SECONDS)
+    result = dict(result)
+    result["history"] = _history(fp)
+    return result
+
+
+def _analyze(sql, database):
+    try:
+        plan, checked = runner.explain(sql, database)
+    except runner.QueryError as e:
+        return {"level": "unknown", "label": "Can't check", "estimate": str(e), "findings": [], "tables": []}
+    if plan is None:
+        return {"level": "fast", "label": "Fast", "estimate": "metadata statement", "findings": [], "tables": []}
+
+    masked = runner._mask(checked)
+    parsed = parse_plan(plan, masked)
+    aliases = _aliases(masked)
+    findings = [dict(zip(("severity", "title", "detail", "tip"), f)) for f in _text_findings(checked, masked)]
+
+    tables, seen = [], set()
+    for n in parsed["nodes"]:
+        table = n["table"] or aliases.get(n["alias"] or "", n["alias"])
+        schema = n["schema"] or database
+        if not table or table.startswith("<") or not schema:
+            continue
+        facts = runner.table_facts(schema, table) if (schema, table) not in seen else None
+        if facts:
+            seen.add((schema, table))
+            tables.append({**facts, "schema": schema})
+        rows = facts["rows"] if facts else n["rows"]
+        if n["access"] == "full_scan" and rows >= SMALL_TABLE:
+            sev = "danger" if rows >= settings.HEALTH_WARN_ROWS or n["inner_of_loop"] else "warn"
+            cols = [c.split(".")[-1].strip("`") for c in n["filter_cols"]]
+            existing = {ix["columns"][0] for ix in (facts or {}).get("indexes", [])}
+            new_cols = [c for c in dict.fromkeys(cols) if c not in existing][:3]
+            tip = (f"Add an index: CREATE INDEX idx_{table}_{'_'.join(new_cols)} ON {schema}.{table} "
+                   f"({', '.join(new_cols)})" if new_cols else "Add a WHERE condition on an indexed column.")
+            if n["inner_of_loop"]:
+                findings.append({"severity": "danger", "title": f"Join reads all of {table} for every row",
+                                 "detail": f"{table} (~{int(rows):,} rows) has no usable index for this join, "
+                                           "so it is scanned once per row of the other table.",
+                                 "tip": "Index the join column(s) of " + table + ", and check the ON condition."})
+            else:
+                findings.append({"severity": sev, "title": f"Full table scan on {table}",
+                                 "detail": f"MySQL will read all ~{int(rows):,} rows of {table}.", "tip": tip})
+    if (parsed["sort"] or parsed["temp"]) and parsed["examined"] >= BIG_SORT:
+        findings.append({"severity": "warn", "title": "Large sort / temporary table",
+                         "detail": "Sorting or grouping many rows needs a temporary table and extra memory.",
+                         "tip": "An index matching the ORDER BY / GROUP BY columns lets MySQL skip the sort."})
+
+    examined = parsed["examined"]
+    level = ("fast" if examined < 100_000 else "moderate" if examined < settings.HEALTH_WARN_ROWS
+             else "slow" if examined < settings.HEALTH_DANGER_ROWS else "choke")
+    if any(f["severity"] == "danger" for f in findings) and LEVELS.index(level) < LEVELS.index("slow"):
+        level = "slow"
+    label, estimate = LABELS[level]
+    order = {"danger": 0, "warn": 1, "info": 2}
+    return {"level": level, "label": label, "estimate": estimate, "examined_rows": int(examined),
+            "findings": sorted(findings, key=lambda f: order[f["severity"]]), "tables": tables,
+            "plan_format": parsed["format"], "mysql_version": plan.get("_mysql_version", ""),
+            "plan": {k: v for k, v in plan.items() if k != "_mysql_version"}}
+
+
+def _history(fp):
+    runs = list(QueryRun.objects.filter(sql_hash=fp, ok=True).values_list("duration_ms", flat=True)[:5])
+    return {"runs": len(runs), "avg_ms": int(sum(runs) / len(runs)) if runs else None}
+
+
+def public(result):
+    """What the browser gets (no raw plan)."""
+    return {k: v for k, v in result.items() if k != "plan"}

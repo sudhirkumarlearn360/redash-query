@@ -1,7 +1,9 @@
 import json
 
 from django.contrib.auth.models import Group, User
-from django.test import Client, TestCase
+from unittest.mock import patch
+
+from django.test import Client, TestCase, override_settings
 
 from .models import Query, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
@@ -329,3 +331,105 @@ class ApprovalTests(TestCase):
         QueryAdmin(Query, site).save_model(type("R", (), {"user": self.approver})(), self.q, None, True)
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.DRAFT)
+
+
+LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "tests"}}
+
+
+def _fixture(name):
+    import pathlib
+    return json.loads((pathlib.Path(__file__).parent / "fixtures" / f"{name}.json").read_text())
+
+
+@override_settings(CACHES=LOCMEM)
+class AnalyzerTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def test_parses_both_explain_formats(self):
+        from .analyzer import parse_plan
+        for v in (1, 2):
+            big = parse_plan(_fixture(f"explain_v{v}_cross_big"))
+            self.assertGreater(big["examined"], 100_000_000, f"v{v}")
+            self.assertLess(parse_plan(_fixture(f"explain_v{v}_limit_scan"), "select * from t limit 1001")["examined"], 2000)
+            inner = [n for n in parse_plan(_fixture(f"explain_v{v}_join_noindex"))["nodes"] if n["inner_of_loop"]]
+            self.assertTrue(inner, f"v{v} nested-loop inner side detected")
+
+    def test_text_rules_ignore_comments_and_strings(self):
+        from .analyzer import _text_findings
+        from .runner import _mask
+        sql = "SELECT a FROM t WHERE name LIKE '%x' AND DATE(created_at) = '2026-01-01'"
+        titles = [f[1] for f in _text_findings(sql, _mask(sql))]
+        self.assertIn("LIKE starts with %", titles)
+        self.assertIn("Function applied to a column in WHERE", titles)
+        quiet = "SELECT a FROM t -- WHERE DATE(x) = 1 OR y\nWHERE note = 'LIKE ''%x'' OR'"
+        self.assertEqual([f[1] for f in _text_findings(quiet, _mask(quiet))], [])
+
+    def _analyze_with(self, plan, rows, sql="SELECT name FROM queue_student WHERE status = 'done'"):
+        from . import analyzer, runner
+        facts = {"table": "queue_student", "rows": rows, "size_mb": 1.0,
+                 "indexes": [{"name": "PRIMARY", "columns": ["id"], "unique": True}]}
+        with patch.object(runner, "explain", return_value=(plan, sql)), \
+             patch.object(runner, "table_facts", return_value=facts):
+            return analyzer.analyze(sql, "counselqueue")
+
+    def test_big_full_scan_suggests_index_on_filter_column(self):
+        plan = _fixture("explain_v2_join_lookup")
+        r = self._analyze_with(plan, rows=5_000_000)
+        scan = [f for f in r["findings"] if f["title"].startswith("Full table scan")]
+        self.assertTrue(scan)
+        self.assertEqual(scan[0]["severity"], "danger")
+        self.assertIn("CREATE INDEX idx_queue_student_status", scan[0]["tip"])
+
+    def test_small_tables_are_not_nagged(self):
+        r = self._analyze_with(_fixture("explain_v2_join_lookup"), rows=17)
+        self.assertEqual(r["level"], "fast")
+        self.assertFalse([f for f in r["findings"] if f["title"].startswith("Full table scan")])
+
+    def test_cross_join_is_choke(self):
+        r = self._analyze_with(_fixture("explain_v2_cross_big"), rows=17, sql="SELECT COUNT(*) FROM a, b")
+        self.assertEqual(r["level"], "choke")
+
+
+@override_settings(CACHES=LOCMEM)
+class RunGateTests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("a", password="pw")
+        self.user.groups.add(Group.objects.get(name="Analysts"))
+        self.client.force_login(self.user)
+
+    def post(self, **body):
+        return self.client.post("/api/run/", json.dumps({"sql": "SELECT 1", **body}),
+                                content_type="application/json", HTTP_HOST="localhost")
+
+    def test_choke_needs_confirmation(self):
+        from . import analyzer, runner
+        choke = {"level": "choke", "label": "Will choke", "estimate": "", "findings": [], "tables": []}
+        with patch.object(analyzer, "analyze", return_value=choke), \
+             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "truncated": False}) as run:
+            r = self.post()
+            self.assertEqual(r.status_code, 409)
+            self.assertTrue(r.json()["needs_confirm"])
+            run.assert_not_called()
+            self.assertEqual(QueryRun.objects.count(), 0)
+            self.assertEqual(self.post(confirm_risk="yes").status_code, 409)   # only literal true counts
+            r = self.post(confirm_risk=True)
+            self.assertEqual(r.status_code, 200)
+            run.assert_called_once()
+
+    def test_healthy_query_runs_and_reports_health(self):
+        from . import analyzer, runner
+        fast = {"level": "fast", "label": "Fast", "estimate": "", "findings": [], "tables": []}
+        with patch.object(analyzer, "analyze", return_value=fast), \
+             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "truncated": False}):
+            r = self.post()
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json()["health"]["level"], "fast")
+
+    def test_analyze_endpoint_needs_analyst(self):
+        viewer = User.objects.create_user("v", password="pw")
+        self.client.force_login(viewer)
+        r = self.client.post("/api/analyze/", json.dumps({"sql": "SELECT 1"}), content_type="application/json",
+                             HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 403)

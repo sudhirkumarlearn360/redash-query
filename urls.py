@@ -15,6 +15,7 @@ urlpatterns = [
     path("query/<int:pk>/decide/", views.decide, name="decide"),
     path("approvals/", views.approvals_page, name="approvals"),
     path("api/run/", views.run_adhoc, name="run_adhoc"),
+    path("api/analyze/", views.analyze, name="analyze"),
     path("api/query/<int:pk>/", views.run_saved, name="run_saved"),
     path("api/databases/", views.databases, name="databases"),
     path("api/schema/<str:db>/", views.schema, name="schema"),

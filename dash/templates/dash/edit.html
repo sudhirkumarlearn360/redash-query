@@ -26,6 +26,17 @@
 .CodeMirror{height:260px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--bg);color:var(--text)}
 .CodeMirror-gutters{background:var(--card);border-color:var(--border)}
 .CodeMirror-cursor{border-color:var(--text)}
+.health{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);border-left-width:4px;font-size:13px}
+.health .lvl{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:12px;margin-right:4px;background:var(--bg)}
+.health.lvl-fast{border-left-color:#1f7a45}.health.lvl-fast .lvl{background:#d9f0e1;color:#1f7a45}
+.health.lvl-moderate{border-left-color:#2f6fde}.health.lvl-moderate .lvl{background:#e4edfc;color:#2f6fde}
+.health.lvl-slow{border-left-color:#9a5200}.health.lvl-slow .lvl{background:#fcebc9;color:#9a5200}
+.health.lvl-choke{border-left-color:#b42318}.health.lvl-choke .lvl{background:#fadfdb;color:#b42318}
+.findings{margin:8px 0 0;padding-left:18px}.findings li{margin-bottom:6px}
+.findings .sev-danger b{color:#b42318}.findings .sev-warn b{color:#9a5200}
+.findings .tip{color:var(--muted);font-size:12.5px;margin-top:2px}
+.confirm{margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+button.secondary{background:transparent;color:var(--accent);border:1px solid var(--border)}
 .cm-run-flash{background:rgba(47,111,222,.22);border-radius:2px}
 .CodeMirror-hint.hint-col{color:#1f7a45;font-weight:600}
 .CodeMirror-hint.hint-tbl{color:#2f6fde;font-weight:600}
@@ -58,6 +69,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       <p></p>
       <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
       <div class="hint" id="keys"></div>
+      <div id="health" class="health" hidden></div>
       <p></p>
       <div class="row">
         <div><label>Chart</label>{{ form.chart }}</div>
@@ -67,6 +79,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       </div>
       <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
       <button type="button" id="run">▶ Run</button>
+      {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">🩺 Check health</button>{% endif %}
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
       {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
@@ -112,7 +125,7 @@ const IS_MAC = /Mac|iPhone|iPad|iPod/i.test((navigator.userAgentData && navigato
 const MOD = IS_MAC ? "⌘" : "Ctrl";
 const keys = {"Ctrl-Space": "autocomplete"};
 for (const m of ["Cmd", "Ctrl"]) {
-  keys[`${m}-Enter`] = run;
+  keys[`${m}-Enter`] = () => run();
   keys[`${m}-/`] = toggleComments;
   keys[`${m}-S`] = save;
 }
@@ -283,23 +296,62 @@ function rerender() {
 ["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
 
 const READONLY = {{ readonly|yesno:"true,false" }};
-function run() {
+function run(opts) {
   if (READONLY) return runSaved();
-  const out = $("out"), t0 = performance.now(), target = runTarget();
+  const confirmed = !!(opts && opts.confirm === true);
+  const out = $("out"), t0 = performance.now(), target = confirmed ? opts.target : runTarget();
   if (!target || !target.text.trim()) { render(out, {error: "Nothing to run. Write a query, or select one."}); return; }
   // Flash the exact text being executed so it's obvious which statement ran.
   const mark = cm.markText(target.from, target.to, {className: "cm-run-flash"});
   setTimeout(() => mark.clear(), 900);
   out.innerHTML = '<span class="muted">Running…</span>'; $("meta").textContent = "";
   fetch("{% url 'run_adhoc' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: target.text, database: dbSel.value, query_id: {{ obj.pk|default:"null" }}})})
+    body: JSON.stringify({sql: target.text, database: dbSel.value, query_id: {{ obj.pk|default:"null" }},
+                          confirm_risk: confirmed})})
     .then(r => r.json()).then(d => {
+      if (d.needs_confirm) {
+        out.innerHTML = '<span class="muted">Not run yet. See the health warning above.</span>';
+        showHealth(d.health, {confirm: () => run({confirm: true, target})});
+        return;
+      }
+      showHealth(d.health);
       lastData = d;
       if (!d.error) suggestColumns(d);
       render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
       if (!d.error) $("meta").textContent = `${d.rows.length} rows · ${Math.round(performance.now() - t0)} ms`;
     })
     .catch(e => render(out, {error: String(e)}));
+}
+const fmtMs = ms => ms == null ? "" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+function showHealth(h, opts) {
+  const el = $("health");
+  if (!h || h.level === "unknown" && !(h.findings || []).length) { el.hidden = true; return; }
+  el.hidden = false;
+  el.className = "health lvl-" + h.level;
+  const rows = h.examined_rows != null ? ` · ~${h.examined_rows.toLocaleString()} rows to read (MySQL estimate)` : "";
+  const hist = h.history && h.history.runs ? ` · last ${h.history.runs} run${h.history.runs > 1 ? "s" : ""} averaged ${fmtMs(h.history.avg_ms)}` : "";
+  let html = `<div><span class="lvl">${esc(h.label)}</span> ${esc(h.estimate)}${rows}${hist}</div>`;
+  if ((h.findings || []).length) {
+    html += '<ul class="findings">' + h.findings.map(f =>
+      `<li class="sev-${f.severity}"><b>${esc(f.title)}</b>: ${esc(f.detail)}<div class="tip">💡 ${esc(f.tip)}</div></li>`).join("") + "</ul>";
+  }
+  if (opts && opts.confirm) {
+    html += '<div class="confirm"><b>This query could overload the database.</b> ' +
+            '<button type="button" id="runAnyway">Run anyway</button> <button type="button" class="ghost" id="cancelRun">Cancel</button></div>';
+  }
+  el.innerHTML = html;
+  if (opts && opts.confirm) {
+    $("runAnyway").onclick = () => { el.querySelector(".confirm").remove(); opts.confirm(); };
+    $("cancelRun").onclick = () => el.querySelector(".confirm").remove();
+  }
+}
+function checkHealth() {
+  const target = runTarget();
+  if (!target || !target.text.trim()) return;
+  $("health").hidden = false; $("health").className = "health"; $("health").textContent = "Checking…";
+  fetch("{% url 'analyze' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+    body: JSON.stringify({sql: target.text, database: dbSel.value})})
+    .then(r => r.json()).then(h => h.error ? showHealth({level: "unknown", label: "Can't check", estimate: h.error, findings: []}) : showHealth(h));
 }
 function runSaved() {
   const out = $("out"); out.innerHTML = '<span class="muted">Running…</span>';
@@ -308,7 +360,8 @@ function runSaved() {
     .catch(e => render(out, {error: String(e)}));
 }
 if (READONLY) cm.setOption("readOnly", true);
-$("run").onclick = run;
+$("run").onclick = () => run();
+if ($("check")) $("check").onclick = () => checkHealth();
 $("run").title = `${MOD}+Enter`;
 updateRunLabel();
 </script>
