@@ -225,7 +225,10 @@ def analyze(sql, database=None, limit=False, guard=True):
         ver = runner.schema_version(database) if database else "-"   # new index / ↻ -> fresh check
     except runner.QueryError:
         ver = "-"                       # MySQL unreachable: _analyze() reports it as "Can't check"
-    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{int(bool(limit))}{int(bool(guard))}:{fp}"
+    # The verdict depends on the .env thresholds too: changing them must not reuse old verdicts.
+    limits = (f"{settings.HEALTH_WARN_ROWS}-{settings.HEALTH_DANGER_ROWS}-{settings.MAX_RESULT_ROWS}-"
+              f"{settings.RESULT_HINT_ROWS}-{settings.LIMIT_ROWS}")
+    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{limits}:{int(bool(limit))}{int(bool(guard))}:{fp}"
     result = cache.get(key)
     if result is None:
         result = _analyze(sql, database, bool(limit), bool(guard))

@@ -1965,3 +1965,70 @@ class SSOMigrationTests(TestCase):
         u.refresh_from_db()
         self.assertFalse(u.has_usable_password())
         self.assertTrue(Query.objects.filter(owner=u, name="kept").exists())
+
+
+@override_settings(CACHES=LOCMEM)
+class ThresholdCacheTests(TestCase):
+    def test_changing_health_thresholds_recomputes_the_verdict(self):
+        """Lowering HEALTH_WARN_ROWS in .env must take effect at once, not after the cache expires."""
+        from django.core.cache import cache
+        from . import analyzer
+        cache.clear()
+        calls = []
+        with patch.object(analyzer, "_analyze", side_effect=lambda *a: calls.append(a) or {"level": "fast"}):
+            analyzer.analyze("SELECT 1", None)
+            analyzer.analyze("SELECT 1", None)
+            self.assertEqual(len(calls), 1)                      # cached
+            with override_settings(HEALTH_WARN_ROWS=100_000):
+                analyzer.analyze("SELECT 1", None)
+            self.assertEqual(len(calls), 2)                      # new thresholds -> fresh check
+
+
+
+@SSO
+class SSOSecurityTests(TestCase):
+    def test_next_can_never_leave_the_site(self):
+        from django.test import RequestFactory
+        from . import sso
+        req = RequestFactory().get("/", HTTP_HOST="testserver")
+        for bad in ["http://testserver//evil.com", "//evil.com", "/\\evil.com", "http://testserver/\\evil.com",
+                    "https://evil.com/x", "http://testserver/%5Cevil.com\\x", "javascript:alert(1)",
+                    "/login/google/", "/logout/"]:
+            self.assertEqual(sso.clean_next(req, bad), "/", bad)
+        self.assertEqual(sso.clean_next(req, "http://testserver/dashboards/3/?edit=1"), "/dashboards/3/?edit=1")
+        self.assertEqual(sso.clean_next(req, "/queries/?scope=mine"), "/queries/?scope=mine")
+
+    def test_staff_cannot_take_over_admin_accounts(self):
+        from django.contrib.auth.models import Permission
+        boss = _person("boss@careers360.com", role="Approvers", is_staff=True, is_superuser=True)
+        staff = _person("helper@careers360.com", role="Approvers", is_staff=True)
+        staff.user_permissions.add(*Permission.objects.filter(codename__in=["view_user", "change_user"]))
+        plain = _person("plain@careers360.com", role="Viewers")
+        self.client.force_login(staff)
+        # can't open or post a change to a superuser (or another staff account)
+        self.assertEqual(self.client.post(f"/admin/auth/user/{boss.pk}/change/",
+                                          {"email": "mine@careers360.com", "is_active": "on"}).status_code, 403)
+        boss.refresh_from_db()
+        self.assertEqual(boss.email, "boss@careers360.com")
+        # can still manage ordinary people
+        self.assertEqual(self.client.get(f"/admin/auth/user/{plain.pk}/change/").status_code, 200)
+        # bulk actions skip admin accounts and themselves
+        for action in ("deactivate", "sign_out_everywhere"):
+            self.client.post("/admin/auth/user/", {"action": action,
+                                                   "_selected_action": [boss.pk, staff.pk, plain.pk]})
+        boss.refresh_from_db(); staff.refresh_from_db(); plain.refresh_from_db()
+        self.assertTrue(boss.is_active and staff.is_active)
+        self.assertFalse(plain.is_active)
+        self.assertFalse(LoginEvent.objects.filter(method="admin_signout", user__in=[boss, staff]).exists())
+
+    def test_actions_need_change_permission(self):
+        from django.contrib.auth.models import Permission
+        viewer_staff = _person("looker@careers360.com", role="Viewers", is_staff=True)
+        viewer_staff.user_permissions.add(Permission.objects.get(codename="view_user"))
+        plain = _person("plain@careers360.com", role="Viewers")
+        self.client.force_login(viewer_staff)
+        page = self.client.get("/admin/auth/user/").content.decode()
+        self.assertNotIn('value="deactivate"', page)
+        self.client.post("/admin/auth/user/", {"action": "deactivate", "_selected_action": [plain.pk]})
+        plain.refresh_from_db()
+        self.assertTrue(plain.is_active)

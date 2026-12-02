@@ -189,6 +189,20 @@ class PersonAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False   # queries, dashboards and audit rows would lose their owner: deactivate instead
 
+    def has_change_permission(self, request, obj=None):
+        # Only superusers may edit admin accounts (staff / superuser). Otherwise a staff member could
+        # change an admin's email to an address they control and sign in as that admin.
+        if obj is not None and (obj.is_superuser or obj.is_staff) and not request.user.is_superuser:
+            return False
+        return super().has_change_permission(request, obj)
+
+    def _targets(self, request, queryset):
+        """People this admin may act on: never themselves; only superusers act on admin accounts."""
+        qs = queryset.exclude(pk=request.user.pk)
+        if not request.user.is_superuser:
+            qs = qs.filter(is_superuser=False, is_staff=False)
+        return qs
+
     def save_model(self, request, obj, form, change):
         if not change:
             obj.username = obj.email.lower()
@@ -216,18 +230,24 @@ class PersonAdmin(admin.ModelAdmin):
     def google_linked(self, obj):
         return hasattr(obj, "sso")
 
-    @admin.action(description="Turn off access (deactivate)")
-    def deactivate(self, request, queryset):
-        n = queryset.exclude(pk=request.user.pk).update(is_active=False)
-        self.message_user(request, f"Turned off access for {n} account(s). They are signed out on their next click."
-                          + (" (You can't deactivate yourself.)" if queryset.filter(pk=request.user.pk).exists() else ""))
+    def _skipped_note(self, queryset, done):
+        skipped = queryset.count() - done
+        return f" Skipped {skipped} (yourself, or admin accounts only a superuser can change)." if skipped else ""
 
-    @admin.action(description="Sign out everywhere now")
+    @admin.action(description="Turn off access (deactivate)", permissions=["change"])
+    def deactivate(self, request, queryset):
+        n = self._targets(request, queryset).update(is_active=False)
+        self.message_user(request, f"Turned off access for {n} account(s). They are signed out on their next "
+                                   f"click.{self._skipped_note(queryset, n)}")
+
+    @admin.action(description="Sign out everywhere now", permissions=["change"])
     def sign_out_everywhere(self, request, queryset):
-        for user in queryset:
+        targets = list(self._targets(request, queryset))
+        for user in targets:
             sso.sign_out_everywhere(user)
             sso.record(request, LoginEvent.ADMIN_SIGNOUT, True, f"by:{request.user.pk}", user=user)
-        self.message_user(request, f"Signed out {queryset.count()} account(s) on every device.")
+        self.message_user(request, f"Signed out {len(targets)} account(s) on every device."
+                                   f"{self._skipped_note(queryset, len(targets))}")
 
 
 class _ReadOnly(admin.ModelAdmin):

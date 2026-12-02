@@ -81,12 +81,16 @@ def wrong_host(request):
 
 def clean_next(request, value):
     """Only same-site paths; never back into the sign-in pages."""
-    if value and url_has_allowed_host_and_scheme(value, allowed_hosts={request.get_host()},
-                                                 require_https=request.is_secure()):
+    host = {request.get_host()}
+    if value and url_has_allowed_host_and_scheme(value, allowed_hosts=host, require_https=request.is_secure()):
         parts = urlsplit(value)
-        path = parts.path or "/"
-        if not path.startswith(("/login", "/logout")):
-            return path + (f"?{parts.query}" if parts.query else "")
+        result = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+        # The path alone must still be a plain local path: "//evil.com" or "/\\evil.com" would
+        # leave the site even though the full URL looked local.
+        if (result.startswith("/") and not result.startswith(("//", "/\\")) and "\\" not in result
+                and not result.startswith(("/login", "/logout"))
+                and url_has_allowed_host_and_scheme(result, allowed_hosts=host)):
+            return result
     return "/"
 
 
