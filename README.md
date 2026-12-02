@@ -21,13 +21,14 @@ cp .env.example .env      # then set SECRET_KEY and the MySQL settings
 Every setting lives in `.env`, which is never committed. See `.env.example` for the full list:
 - `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `TIME_ZONE`, `APP_DB_FILE`
 - `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DB`
-- `MAX_ROWS` (1000), `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `RESULT_CACHE_SECONDS` (300)
+- `MAX_ROWS` (1000), `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `SCHEMA_CHECK_SECONDS` (30), `RESULT_CACHE_SECONDS` (300)
 
 Real environment variables override `.env`. Without `MYSQL_DB`, pick a database in the sidebar or write tables as `db.table`.
 
 ## Large databases
 - Queries without a `LIMIT` get one added automatically, so MySQL stops after `MAX_ROWS`.
-- Schemas are cached; use **reload schema** in the sidebar after DDL changes.
+- Schemas are cached. A cheap check (every `SCHEMA_CHECK_SECONDS`, default 30) spots new, dropped or
+  renamed tables and columns and reloads automatically; **reload schema** in the sidebar forces it now.
 - The sidebar lists up to 200 tables at a time (filter to find more).
 - Dashboard results are cached for `RESULT_CACHE_SECONDS`; use **↻** on a card to refresh it.
 

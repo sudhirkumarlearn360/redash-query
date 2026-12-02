@@ -149,15 +149,37 @@ def list_databases(refresh=False):
     allowed = settings.ALLOWED_DATABASES
     dbs = [r[0] for r in _meta("SHOW DATABASES")
            if r[0] not in SYSTEM_DBS and (not allowed or r[0] in allowed)]
-    cache.set("sd:dbs", dbs, settings.SCHEMA_CACHE_SECONDS)
+    cache.set("sd:dbs", dbs, settings.SCHEMA_CHECK_SECONDS)  # SHOW DATABASES is cheap: new ones appear fast
     return dbs
 
 
+def schema_version(database, refresh=False):
+    """Cheap fingerprint of a database's tables and columns: a changed value means a table or
+    column was created, dropped or renamed. Checked at most every SCHEMA_CHECK_SECONDS."""
+    key = f"sd:schema-ver:{database}"
+    if not refresh and (ver := cache.get(key)) is not None:
+        return ver
+    row = _meta(
+        "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s),"
+        " (SELECT SUM(CRC32(table_name)) FROM information_schema.tables WHERE table_schema = %s),"
+        " (SELECT MAX(create_time) FROM information_schema.tables WHERE table_schema = %s),"
+        " (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = %s),"
+        " (SELECT SUM(CRC32(CONCAT(table_name, '.', column_name))) FROM information_schema.columns"
+        "  WHERE table_schema = %s)",
+        (database,) * 5,
+    )[0]
+    ver = "|".join(str(v) for v in row)
+    cache.set(key, ver, settings.SCHEMA_CHECK_SECONDS)
+    return ver
+
+
 def schema(database, refresh=False):
-    """{table: [columns]} for one database, cached (one information_schema read per TTL)."""
+    """{table: [columns]} for one database. The full read is cached and reused until
+    schema_version() changes (new/dropped/renamed table or column) or the TTL ends."""
     key = f"sd:schema:{database}"
-    if not refresh and (out := cache.get(key)) is not None:
-        return out
+    ver = schema_version(database, refresh)
+    if not refresh and isinstance(hit := cache.get(key), dict) and hit.get("ver") == ver:
+        return hit["tables"]
     out = {}
     rows = _meta(
         "SELECT table_name, column_name FROM information_schema.columns "
@@ -166,7 +188,7 @@ def schema(database, refresh=False):
     )
     for table, column in rows:
         out.setdefault(table, []).append(column)
-    cache.set(key, out, settings.SCHEMA_CACHE_SECONDS)
+    cache.set(key, {"ver": ver, "tables": out}, settings.SCHEMA_CACHE_SECONDS)
     return out
 
 

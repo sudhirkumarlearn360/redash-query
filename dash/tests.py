@@ -612,3 +612,31 @@ class ViewerEndpointTests(TestCase):
         self.assertEqual(post("/api/run/"), 403)
         self.assertEqual(post("/api/analyze/"), 403)
         self.assertEqual(post("/api/analyze/ai/"), 403)
+
+
+@override_settings(CACHES=LOCMEM, SCHEMA_CHECK_SECONDS=0)
+class SchemaFreshnessTests(TestCase):
+    """New tables must show up without waiting for the full schema cache to expire."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def test_new_table_appears_and_unchanged_schema_is_reused(self):
+        from unittest import mock
+        from dash import runner
+        state = {"ver": ("1", "111"), "tables": [("queue_student", "id")], "full_reads": 0}
+
+        def fake_meta(sql, params=()):
+            if "CRC32" in sql:
+                return [state["ver"]]
+            state["full_reads"] += 1
+            return state["tables"]
+
+        with mock.patch.object(runner, "_meta", side_effect=fake_meta):
+            self.assertEqual(list(runner.schema("cq")), ["queue_student"])
+            runner.schema("cq")
+            self.assertEqual(state["full_reads"], 1, "unchanged schema must come from cache")
+            state["ver"], state["tables"] = ("2", "222"), state["tables"] + [("dummy_100k", "id")]
+            self.assertIn("dummy_100k", runner.schema("cq"))
+            self.assertEqual(state["full_reads"], 2)

@@ -73,6 +73,7 @@ MAX_ROWS = int(env("MAX_ROWS", "1000"))
 MAX_SQL_CHARS = int(env("MAX_SQL_CHARS", "100000"))
 QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
 SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))
+SCHEMA_CHECK_SECONDS = int(env("SCHEMA_CHECK_SECONDS", "30"))  # how soon new tables/databases show up
 RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))
 # Health check: estimated rows MySQL must read before a query counts as slow / dangerous.
 HEALTH_WARN_ROWS = int(env("HEALTH_WARN_ROWS", "1000000"))
