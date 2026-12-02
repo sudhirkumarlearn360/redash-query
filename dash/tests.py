@@ -154,6 +154,10 @@ class CheckSqlTests(TestCase):
                     "DESC ANALYZE SELECT 1", "-- note\nEXPLAIN ANALYZE SELECT 1", "DESCRIBE ANALYZE SELECT 1"]:
             with self.assertRaises(QueryError, msg=sql):
                 check_sql(sql)
+        for sql in ["; EXPLAIN ANALYZE SELECT 1", ";;\n EXPLAIN ANALYZE SELECT 1", "-- x\n;EXPLAIN ANALYZE SELECT 1",
+                    "; ; DESC ANALYZE SELECT 1"]:       # leading empty statements must not hide it
+            with self.assertRaises(QueryError, msg=sql):
+                check_sql(sql)
         for sql in ["EXPLAIN SELECT 1", "EXPLAIN FORMAT=JSON SELECT 1", "DESCRIBE t", "SELECT 1 AS analyze_me"]:
             check_sql(sql)
 
@@ -1076,6 +1080,12 @@ class RunnerTests(TestCase):
         err, *_ = self._run([("x" * 600_000,), ("y" * 600_000,)], columns=("txt",))
         self.assertIsInstance(err, ResultTooLarge)
         self.assertEqual(err.reason, "size")
+
+    def test_size_cap_counts_encoded_bytes_not_characters(self):
+        """Non-ASCII text is ~6x bigger once JSON-escaped; the cap must see the real size."""
+        from .runner import ResultTooLarge
+        err, *_ = self._run([("न" * 100_000,), ("न" * 100_000,)], columns=("txt",))   # 200k chars, ~1.2 MB
+        self.assertIsInstance(err, ResultTooLarge)
 
     def test_limit_tick_box(self):
         data, cur, *_ = self._run([(1,), (2,), (3,)], limit=True)

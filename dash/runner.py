@@ -2,6 +2,7 @@
 import datetime
 import decimal
 import hashlib
+import json
 import re
 import time
 
@@ -128,9 +129,11 @@ def check_sql(sql):
     first = re.match(r"\s*([A-Za-z]+)", masked[a:b])
     if not first or first.group(1).upper() not in ALLOWED:
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
-    # Fail closed: block if EITHER the raw text or the comment-free masked text matches.
+    # Fail closed: block if the raw text, the comment-free masked text, OR the extracted statement
+    # matches. The statement on its own matters for anchored rules: "; EXPLAIN ANALYZE ..." starts
+    # with an empty statement, but what runs is the EXPLAIN ANALYZE.
     for pattern, message in FORBIDDEN:
-        if pattern.search(sql) or pattern.search(masked):
+        if any(pattern.search(text) for text in (sql, masked, sql[a:b], masked[a:b])):
             raise QueryError(message)
     return sql[a:b].strip()
 
@@ -161,6 +164,12 @@ def _clean(v):
         except UnicodeDecodeError:
             return "0x" + bytes(v).hex()
     return v
+
+
+def _encoded_size(row):
+    """Bytes this row takes in the JSON response. Counts the escaped form, not characters:
+    'नमस्ते' is 6 characters but 36 bytes as \\uXXXX escapes."""
+    return sum(len(json.dumps(v)) if isinstance(v, str) else 24 for v in row) + 2 * len(row)
 
 
 def unique_columns(names):
@@ -342,7 +351,7 @@ def run(sql, database=None, limit=False):
                 break
             for raw in batch:
                 row = [_clean(v) for v in raw]
-                size += sum(len(v) if isinstance(v, str) else 8 for v in row) + 4 * len(row)
+                size += _encoded_size(row)
                 rows.append(row)
                 if len(rows) > cap:
                     over = "rows"
