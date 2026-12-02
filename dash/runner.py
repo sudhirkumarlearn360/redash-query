@@ -4,26 +4,24 @@ import decimal
 import re
 
 import pymysql
-import sqlparse
 from django.conf import settings
-from sqlparse import tokens as T
 from django.core.cache import cache
 
 ALLOWED = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"}
 # Already ends with LIMIT n / LIMIT n, m / LIMIT n OFFSET m?
 ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
+# Constructs refused outright, so our MySQL-rules lexer (_mask) never has to guess:
+BLOCK_COMMENT = re.compile(r"/\*")                       # incl. /*! */ which MySQL runs as code
+DASH_NO_SPACE = re.compile(r"--(?![ \t\r\n]|$)")         # "--x" is code in MySQL, looks like a comment
+CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Things a SELECT can still do that are not "read a table": file access, locks,
-# MySQL-only executable comments, and the server's own system schemas.
-# Patterns are matched on the *token stream* (comments removed, string contents blanked),
-# so "INTO/**/OUTFILE" or "INTO -- x\nOUTFILE" can't slip past them.
-BLOCK_COMMENT = re.compile(r"/\*")  # includes /*! ... */ which MySQL runs as code
-DASH_NO_SPACE = re.compile(r"--(?![ \t\r\n]|$)")  # MySQL only treats "-- " as a comment
+# and the server's own system schemas. Checked on the raw text AND on the masked text.
 FORBIDDEN = [
     (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
     (re.compile(r"\bload_file\s*\(", re.I), "Reading server files is not allowed."),
     (re.compile(r"\bfor\s+(update|share)\b|\block\s+in\s+share\s+mode\b", re.I), "Locking reads are not allowed."),
     (re.compile(r"\b(get_lock|release_lock|sleep|benchmark)\s*\(", re.I), "That function is not allowed."),
-    (re.compile(r"`?\b(mysql|performance_schema|sys)\b`?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
+    (re.compile(r"[`\"]?\b(mysql|performance_schema|sys)\b[`\"]?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
 ]
 
 
@@ -31,40 +29,77 @@ class QueryError(Exception):
     pass
 
 
+def _mask(sql):
+    """Same-length copy of sql, lexed with MySQL's own rules: '#' and '-- ' comments
+    become spaces and single-quoted string contents become spaces. Double-quoted and
+    backtick text stays visible (under ANSI_QUOTES they are identifiers, so fail closed).
+    No dollar quoting, no backslash escapes (backslashes are refused before this runs)."""
+    out, i, n = list(sql), 0, len(sql)
+
+    def blank(a, b):
+        for k in range(a, min(b, n)):
+            if out[k] != "\n":
+                out[k] = " "
+
+    while i < n:
+        c = sql[i]
+        if c in "'\"`":
+            start, i = i, i + 1
+            while i < n:
+                if sql[i] == c:
+                    if i + 1 < n and sql[i + 1] == c:   # doubled quote inside the string
+                        i += 2
+                        continue
+                    break
+                i += 1
+            if c == "'":
+                blank(start + 1, i)
+            i += 1
+        elif c == "#" or (sql.startswith("--", i) and (i + 2 >= n or sql[i + 2].isspace())):
+            start = i
+            while i < n and sql[i] != "\n":
+                i += 1
+            blank(start, i)
+        else:
+            i += 1
+    return "".join(out)
+
+
+def _split(sql, masked):
+    """(start, end) of each ';'-separated part that contains code."""
+    parts, start = [], 0
+    for i, ch in enumerate(masked + ";"):
+        if ch == ";":
+            if masked[start:i].strip():
+                parts.append((start, i))
+            start = i + 1
+    return parts
+
+
 def check_sql(sql):
-    statements = [s for s in sqlparse.parse(sql) if s.value.strip().strip(";").strip()]
-    if len(statements) != 1:
-        raise QueryError("Run exactly one statement.")
-    first = statements[0].token_first(skip_cm=True)
-    keyword = first.value.upper() if first else ""
-    if keyword not in ALLOWED:
-        raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
-    # Refuse the constructs where sqlparse and MySQL can disagree on string/comment
-    # boundaries (block comments incl. /*! */ executable ones, backslash escapes).
-    # Without them both read the text the same way, so the checks below are reliable.
+    # Refuse anything our lexer would have to guess about, before lexing.
+    if CONTROL_CHARS.search(sql):
+        raise QueryError("The query contains invisible control characters.")
     if BLOCK_COMMENT.search(sql):
         raise QueryError("Block comments (/* */) are not allowed. Use '-- ' or '#' comments.")
     if "\\" in sql:
         raise QueryError("Backslashes are not allowed. For quotes inside strings, double them: 'it''s'.")
     if DASH_NO_SPACE.search(sql):
-        # sqlparse reads "--x" as a comment, MySQL reads it as code: refuse the ambiguity.
         raise QueryError("Write comments as '-- ' (two dashes and a space).")
-    # Fail closed: block if EITHER the raw text or the comment-free token stream matches.
-    normalized = _normalized(statements[0])
+
+    masked = _mask(sql)
+    parts = _split(sql, masked)
+    if len(parts) != 1:
+        raise QueryError("Run exactly one statement." if parts else "Nothing to run.")
+    a, b = parts[0]
+    first = re.match(r"\s*([A-Za-z]+)", masked[a:b])
+    if not first or first.group(1).upper() not in ALLOWED:
+        raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
+    # Fail closed: block if EITHER the raw text or the comment-free masked text matches.
     for pattern, message in FORBIDDEN:
-        if pattern.search(sql) or pattern.search(normalized):
+        if pattern.search(sql) or pattern.search(masked):
             raise QueryError(message)
-    return statements[0].value.strip().rstrip(";")
-
-
-def _normalized(statement):
-    """Tokens joined by single spaces, with comments dropped and quoted strings blanked."""
-    parts = []
-    for tok in statement.flatten():
-        if tok.is_whitespace or tok.ttype in T.Comment:
-            continue
-        parts.append("''" if tok.ttype in T.String.Single else tok.value)
-    return " ".join(parts)
+    return sql[a:b].strip()
 
 
 def _clean(v):
@@ -136,8 +171,9 @@ def schema(database, refresh=False):
 def with_row_limit(sql):
     """Add LIMIT to SELECT/WITH queries that don't end with one, so MySQL stops early
     instead of sending millions of rows that we would throw away."""
-    first = sqlparse.parse(sql)[0].token_first(skip_cm=True)
-    if first and first.value.upper() in ("SELECT", "WITH") and not ENDS_WITH_LIMIT.search(sql):
+    masked = _mask(sql)  # comments blanked: "... LIMIT 5 -- note" still counts as having a LIMIT
+    first = re.match(r"\s*([A-Za-z]+)", masked)
+    if first and first.group(1).upper() in ("SELECT", "WITH") and not ENDS_WITH_LIMIT.search(masked.rstrip()):
         return f"{sql}\nLIMIT {settings.MAX_ROWS + 1}"  # newline: safe after a trailing -- comment
     return sql
 

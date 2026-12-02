@@ -2,6 +2,7 @@
 {% load static %}
 {% block head %}
 <script src="{% static 'dash/complete.js' %}"></script>
+<script src="{% static 'dash/sqltools.js' %}"></script>
 {% with cm="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/" %}
 <link rel="stylesheet" href="{{ cm }}codemirror.min.css" integrity="sha384-zaeBlB/vwYsDRSlFajnDd7OydJ0cWk+c2OWybl3eSUf6hW2EbhlCsQPqKr3gkznT" crossorigin="anonymous">
 <link rel="stylesheet" href="{{ cm }}addon/hint/show-hint.min.css" integrity="sha384-TU/qRI67N04B589luYdn1ZMRIGgJic3GB1WsvLJTRh92VO26vpxI4dCKiDtsR4fw" crossorigin="anonymous">
@@ -25,6 +26,7 @@
 .CodeMirror{height:260px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--bg);color:var(--text)}
 .CodeMirror-gutters{background:var(--card);border-color:var(--border)}
 .CodeMirror-cursor{border-color:var(--text)}
+.cm-run-flash{background:rgba(47,111,222,.22);border-radius:2px}
 .CodeMirror-hint.hint-col{color:#1f7a45;font-weight:600}
 .CodeMirror-hint.hint-tbl{color:#2f6fde;font-weight:600}
 .CodeMirror-hint.hint-kw{color:#6b6b66}
@@ -53,7 +55,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       <label>Name</label>{{ form.name.errors }}{{ form.name }}
       <p></p>
       <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
-      <div class="hint">Autocomplete: just type, or press <kbd>Ctrl</kbd>+<kbd>Space</kbd>. Use <kbd>table.</kbd> for its columns. Run: <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>.</div>
+      <div class="hint" id="keys"></div>
       <p></p>
       <div class="row">
         <div><label>Chart</label>{{ form.chart }}</div>
@@ -83,11 +85,74 @@ const $ = id => document.getElementById(id);
 const dbSel = $("db"), dbField = $("id_database"), tablesEl = $("tables");
 let schema = {};
 
+// ---- Shortcuts: every action is bound to both ⌘ (macOS/iPadOS) and Ctrl (Windows, Linux, ChromeOS…)
+const IS_MAC = /Mac|iPhone|iPad|iPod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent);
+const MOD = IS_MAC ? "⌘" : "Ctrl";
+const keys = {"Ctrl-Space": "autocomplete"};
+for (const m of ["Cmd", "Ctrl"]) {
+  keys[`${m}-Enter`] = run;
+  keys[`${m}-/`] = toggleComments;
+  keys[`${m}-S`] = save;
+}
+$("keys").innerHTML =
+  `<b>Run</b> <kbd>${MOD}</kbd>+<kbd>Enter</kbd> (selection, or the statement at the cursor) · ` +
+  `<b>Comment / uncomment</b> <kbd>${MOD}</kbd>+<kbd>/</kbd> · <b>Save</b> <kbd>${MOD}</kbd>+<kbd>S</kbd> · ` +
+  `<b>Suggestions</b> type, or <kbd>Ctrl</kbd>+<kbd>Space</kbd>; <kbd>table.</kbd> lists its columns`;
+
 const cm = CodeMirror.fromTextArea($("id_sql"), {
   mode: "text/x-mysql", lineNumbers: true, indentWithTabs: false, smartIndent: true,
-  extraKeys: {"Ctrl-Space": "autocomplete", "Cmd-Enter": run, "Ctrl-Enter": run},
-  hintOptions: {completeSingle: false},
+  extraKeys: keys, hintOptions: {completeSingle: false},
 });
+
+// Same shortcuts when focus is outside the editor (name field, selects…).
+document.addEventListener("keydown", e => {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || cm.hasFocus()) return;
+  if (e.key === "Enter") { e.preventDefault(); run(); }
+  else if (e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
+});
+
+function save() { cm.save(); $("qform").requestSubmit(); }
+
+// Toggle "-- " on every line touched by the cursor(s)/selection(s). Pressing again
+// removes it (also removes "#" comments). Blank lines are left alone. One undo step.
+function toggleComments() {
+  const sels = cm.listSelections();
+  const anySelected = sels.some(s => s.anchor.line !== s.head.line || s.anchor.ch !== s.head.ch);
+  const blocks = SQLTools.lineBlocks(sels.map(s => ({from: s.anchor, to: s.head})));
+  const delta = {}, newSel = [];
+  cm.operation(() => {
+    for (const [a, b] of blocks) {
+      const old = [];
+      for (let l = a; l <= b; l++) old.push(cm.getLine(l));
+      const next = SQLTools.toggleComment(old);
+      cm.replaceRange(next.join("\n"), {line: a, ch: 0}, {line: b, ch: old[old.length - 1].length}, "+comment");
+      next.forEach((line, k) => { delta[a + k] = line.length - old[k].length; });
+      newSel.push({anchor: {line: a, ch: 0}, head: {line: b, ch: next[next.length - 1].length}});
+    }
+    if (anySelected) cm.setSelections(newSel);   // keep the same lines selected, so ⌘/ again undoes it
+    else cm.setSelections(sels.map(s => {
+      const p = {line: s.head.line, ch: Math.max(0, s.head.ch + (delta[s.head.line] || 0))};
+      return {anchor: p, head: p};
+    }));
+  });
+  updateRunLabel();
+}
+
+// What Run executes: the selection, else the statement under the cursor (last one if at the end).
+function runTarget() {
+  if (cm.somethingSelected()) {
+    return {text: cm.getSelection(), from: cm.getCursor("from"), to: cm.getCursor("to")};
+  }
+  const st = SQLTools.statementAt(cm.getValue(), cm.indexFromPos(cm.getCursor()));
+  return st && {text: st.text, from: cm.posFromIndex(st.from), to: cm.posFromIndex(st.to)};
+}
+
+function updateRunLabel() {
+  const many = SQLTools.statements(cm.getValue()).length > 1;
+  $("run").textContent = cm.somethingSelected() ? "▶ Run selection" : many ? "▶ Run statement at cursor" : "▶ Run";
+}
+cm.on("cursorActivity", updateRunLabel);
+cm.on("change", updateRunLabel);
 
 // Open suggestions like an IDE: while typing a name, after a dot,
 // or after a space that follows FROM / JOIN / WHERE / BY / ON / AND / OR / SELECT.
@@ -196,10 +261,14 @@ function rerender() {
 ["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
 
 function run() {
-  const out = $("out"), t0 = performance.now();
+  const out = $("out"), t0 = performance.now(), target = runTarget();
+  if (!target || !target.text.trim()) { render(out, {error: "Nothing to run. Write a query, or select one."}); return; }
+  // Flash the exact text being executed so it's obvious which statement ran.
+  const mark = cm.markText(target.from, target.to, {className: "cm-run-flash"});
+  setTimeout(() => mark.clear(), 900);
   out.innerHTML = '<span class="muted">Running…</span>'; $("meta").textContent = "";
   fetch("{% url 'run_adhoc' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: cm.getValue(), database: dbSel.value, query_id: {{ obj.pk|default:"null" }}})})
+    body: JSON.stringify({sql: target.text, database: dbSel.value, query_id: {{ obj.pk|default:"null" }}})})
     .then(r => r.json()).then(d => {
       lastData = d;
       if (!d.error) suggestColumns(d);
@@ -209,5 +278,7 @@ function run() {
     .catch(e => render(out, {error: String(e)}));
 }
 $("run").onclick = run;
+$("run").title = `${MOD}+Enter`;
+updateRunLabel();
 </script>
 {% endblock %}

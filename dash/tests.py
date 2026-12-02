@@ -120,6 +120,23 @@ class CheckSqlTests(TestCase):
             with self.assertRaises(QueryError, msg=repr(sql)):
                 check_sql(sql)
 
+    def test_mysql_lexer_differentials_closed(self):
+        for sql in ["SELECT $$, 1 INTO -- $$\nOUTFILE '/tmp/x'",   # sqlparse: $$..$$ string; MySQL: not
+                    "SELECT 1 INTO #x\nOUTFILE '/tmp/x'",            # '#' comment hiding the gap
+                    "SELECT * FROM \"mysql\".user",                   # ANSI_QUOTES identifier
+                    "SELECT 1\x0bINTO OUTFILE '/tmp/x'",              # control character
+                    "SELECT 'a''' INTO -- x\nOUTFILE '/tmp/x'"]:      # string with '' closes, then the gap
+            with self.assertRaises(QueryError, msg=repr(sql)):
+                check_sql(sql)
+
+    def test_forbidden_words_inside_mysql_strings_are_data(self):
+        # MySQL reads '' as an escaped quote, so INTO -- here is inside the string: harmless.
+        check_sql("SELECT 'a'' INTO -- '\nAS label")
+
+    def test_limit_detected_before_trailing_comment(self):
+        from .runner import with_row_limit
+        self.assertEqual(with_row_limit("SELECT * FROM t LIMIT 5 -- note"), "SELECT * FROM t LIMIT 5 -- note")
+
     def test_normal_comments_and_quotes_still_work(self):
         check_sql("SELECT 1 -- a normal comment\nFROM dual")
         check_sql("SELECT 1 # hash comment\nFROM dual")
