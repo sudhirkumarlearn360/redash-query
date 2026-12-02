@@ -21,7 +21,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 3   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 4   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -70,12 +70,36 @@ def _walk_v2(node, nodes, parent=None):
     else:
         examined = sum(e for e, _ in results)
     produced = rows or results[-1][1]
-    if access == "limit" and not _has_blocking(node):
+    if access == "limit" and _simple_read(node):
+        # Only a plain single-table read really stops after N rows. With a filter or a join,
+        # MySQL's row estimates can be far off (a rare WHERE match still scans everything),
+        # so no credit is given there: better to ask for approval than to under-estimate.
         e, p = results[0]
         stopped = float(node.get("limit", 0)) * e / max(p, 1)                    # stops early
         if stopped < examined:
             examined, entry["early_stop"] = stopped, True
     return examined, produced
+
+
+def _result_rows(root):
+    """Rows the query returns (MySQL estimate). Our own guard 'LIMIT cap+1' is looked through,
+    so a 10M-row SELECT * is reported as 10M (too many to show), not 100,001."""
+    rows = float(root.get("estimated_rows") or 0)
+    if _v2_access(root) == "limit" and root.get("inputs"):
+        before = float(root["inputs"][0].get("estimated_rows") or 0)
+        limit = float(root.get("limit") or 0)
+        rows = before if limit == settings.MAX_RESULT_ROWS + 1 else min(before, limit or before)
+    return rows
+
+
+def _simple_read(node):
+    """True when everything under this node is one table being read: no filter, join, sort,
+    grouping or temporary table."""
+    for child in node.get("inputs", []):
+        if (child.get("join_algorithm") or child.get("access_type") in ("filter", "join")
+                or _v2_access(child) in BLOCKING or not _simple_read(child)):
+            return False
+    return True
 
 
 def _has_blocking(node):
@@ -130,19 +154,23 @@ def parse_plan(plan, masked_sql=""):
     """-> {'format', 'examined', 'nodes', 'sort', 'temp'}"""
     nodes = []
     if "query_plan" in plan:                                 # v2
-        examined, _ = _walk_v2(plan["query_plan"], nodes)
-        return {"format": "v2", "examined": examined, "nodes": nodes,
+        root = plan["query_plan"]
+        examined, _ = _walk_v2(root, nodes)
+        return {"format": "v2", "examined": examined, "nodes": nodes, "result_rows": _result_rows(root),
                 "early_stop": any(n.get("early_stop") for n in nodes),
                 "sort": any(n["access"] == "sort" for n in nodes),
                 "temp": any("temporary" in n["op"].lower() for n in nodes)}
     flags = {"sort": False, "temp": False, "early_stop": False}   # v1
     examined = _walk_v1(plan.get("query_block", plan), nodes, flags)
     m = re.search(r"\blimit\s+(\d+)\s*$", masked_sql.strip(), re.I)
-    if m and not re.search(r"\b(order|group)\s+by\b|\bdistinct\b", masked_sql, re.I) and not flags["sort"]:
+    simple = len(nodes) == 1 and not re.search(r"\b(where|having|join|order\s+by|group\s+by|distinct|union)\b|,",
+                                                re.sub(r"\blimit\s+\d+\s*$", "", masked_sql.split("from", 1)[-1],
+                                                       flags=re.I), re.I)
+    if m and simple and not flags["sort"] and not flags["temp"]:
         stopped = float(m.group(1)) * 10                     # no sort: MySQL stops near the LIMIT
         if stopped < examined:
             examined, flags["early_stop"] = stopped, True
-    return {"format": "v1", "examined": examined, "nodes": nodes, **flags}
+    return {"format": "v1", "examined": examined, "nodes": nodes, "result_rows": None, **flags}
 
 
 # ---------------------------------------------------------------- SQL text rules
@@ -189,26 +217,27 @@ def _text_findings(sql, masked):
 
 
 # ---------------------------------------------------------------- main entry
-def analyze(sql, database=None):
-    """Health check for one statement. Cached per SQL+database fingerprint."""
+def analyze(sql, database=None, limit=False):
+    """Health check for one statement (limit=True: with the 'Limit N' tick box on).
+    Cached per SQL+database fingerprint, schema version and limit flag."""
     fp = fingerprint(database, sql)
     try:
         ver = runner.schema_version(database) if database else "-"   # new index / ↻ -> fresh check
     except runner.QueryError:
         ver = "-"                       # MySQL unreachable: _analyze() reports it as "Can't check"
-    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{fp}"
+    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{int(bool(limit))}:{fp}"
     result = cache.get(key)
     if result is None:
-        result = _analyze(sql, database)
+        result = _analyze(sql, database, bool(limit))
         cache.set(key, result, settings.SCHEMA_CACHE_SECONDS)
     result = dict(result)
     result["history"] = _history(fp)
     return result
 
 
-def _analyze(sql, database):
+def _analyze(sql, database, limit=False):
     try:
-        plan, checked = runner.explain(sql, database)
+        plan, checked = runner.explain(sql, database, limit=limit)
     except runner.QueryError as e:
         if e.code == runner.ER_QUERY_TIMEOUT:      # even planning is too slow: don't guess "fast"
             label, estimate = LABELS[UNESTIMATED]
@@ -259,6 +288,17 @@ def _analyze(sql, database):
                              "tip": "Join on matching columns (ON a.col = b.col). Ranges, <> or a missing ON "
                                     "make MySQL compare every pair."})
             break
+    result_rows = parsed.get("result_rows")
+    if result_rows and result_rows > settings.MAX_RESULT_ROWS:
+        findings.append({"severity": "warn", "title": f"Returns ~{int(result_rows):,} rows",
+                         "detail": f"More than the {settings.MAX_RESULT_ROWS:,} rows the browser can show, so it "
+                                   "won't be displayed.",
+                         "tip": "Aggregate (GROUP BY), filter (WHERE) or add a LIMIT. "
+                                "Use Download to get every row as CSV or Excel."})
+    elif result_rows and result_rows > settings.RESULT_HINT_ROWS:
+        findings.append({"severity": "info", "title": f"Returns ~{int(result_rows):,} rows",
+                         "detail": "A large result: it is shown 25 rows per page.",
+                         "tip": "Download gets it as CSV or Excel. Aggregating is usually easier to read."})
     if (parsed["sort"] or parsed["temp"]) and parsed["examined"] >= BIG_SORT:
         findings.append({"severity": "warn", "title": "Large sort / temporary table",
                          "detail": "Sorting or grouping many rows needs a temporary table and extra memory.",
@@ -273,7 +313,7 @@ def _analyze(sql, database):
     order = {"danger": 0, "warn": 1, "info": 2}
     return {"level": level, "label": label, "estimate": estimate, "examined_rows": int(examined),
             "findings": sorted(findings, key=lambda f: order[f["severity"]]), "tables": tables,
-            "plan_format": parsed["format"], "mysql_version": plan.get("_mysql_version", ""),
+            "result_rows": int(result_rows) if result_rows else None, "plan_format": parsed["format"], "mysql_version": plan.get("_mysql_version", ""),
             "plan": {k: v for k, v in plan.items() if k != "_mysql_version"}}
 
 

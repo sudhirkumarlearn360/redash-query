@@ -21,12 +21,22 @@ cp .env.example .env      # then set SECRET_KEY and the MySQL settings
 Every setting lives in `.env`, which is never committed. See `.env.example` for the full list:
 - `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `TIME_ZONE`, `APP_DB_FILE`
 - `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DB`
-- `MAX_ROWS` (1000), `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `SCHEMA_CHECK_SECONDS` (30), `RESULT_CACHE_SECONDS` (300)
+- `LIMIT_ROWS` (1000), `MAX_RESULT_ROWS` (100000), `MAX_RESULT_MB` (50), `RESULT_HINT_ROWS` (10000),
+  `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `SCHEMA_CHECK_SECONDS` (30), `RESULT_CACHE_SECONDS` (300)
 
 Real environment variables override `.env`. Without `MYSQL_DB`, pick a database in the sidebar or write tables as `db.table`.
 
+## Results: every row, page by page
+- Nothing is cut off silently. Every row comes back and is shown like Redash: 25 rows per page
+  (10–250), click a column header to sort (numbers numerically, NULLs last).
+- Safety cap: results over `MAX_RESULT_ROWS` rows or `MAX_RESULT_MB` MB aren't shown at all.
+  Instead you get a hint: filter or aggregate, add a `LIMIT`, or **Run with Limit 1000**.
+  MySQL is stopped as soon as the cap is passed, so a huge result costs almost nothing.
+- **Limit 1000** next to Run is optional and off by default (`LIMIT_ROWS`). A query's own `LIMIT` wins.
+- Values are exact: big integers, long decimals, `NULL`, binary (shown as `0x…`) and Unicode.
+- Duplicate column names (`SELECT a.id, b.id`) become `id`, `id_2`.
+
 ## Large databases
-- Queries without a `LIMIT` get one added automatically, so MySQL stops after `MAX_ROWS`.
 - Schemas are cached. A cheap check (every `SCHEMA_CHECK_SECONDS`, default 30) spots new, dropped or
   renamed tables and columns and reloads automatically; **↻** next to the database dropdown forces it now.
 - The sidebar lists up to 200 tables at a time (filter to find more).
@@ -34,7 +44,8 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 
 ## Safety
 - Only one statement per run: SELECT, WITH, SHOW, DESCRIBE or EXPLAIN.
-- Each run is a read-only transaction with a server-side timeout and a row limit.
+- Each run is a read-only transaction with a server-side timeout and a size cap.
+- `EXPLAIN ANALYZE` is refused: it runs the whole query (use 🩺 Check health for an estimate).
 - Outside local testing, use a MySQL user that only has SELECT.
 
 ## Tests

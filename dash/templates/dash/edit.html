@@ -79,6 +79,8 @@ button.secondary{background:transparent;color:var(--accent);border:1px solid var
 .CodeMirror-hints{font-size:12.5px;max-height:16em}
 .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
 kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11px}
+.lim{display:inline-flex;gap:5px;align-items:center;margin:0 6px;font-size:13px;color:var(--text);cursor:pointer}
+.lim input{width:auto;margin:0}
 .addboard{display:flex;gap:8px;flex-wrap:wrap}.addboard select,.addboard input{flex:1;min-width:160px;width:auto}
 </style>
 {% endblock %}
@@ -117,6 +119,8 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       </div>
       <p></p>
       <button type="button" id="run">▶ Run</button>
+      {% if not readonly %}<label class="lim" title="Optional: return only the first {{ sd_limits.limitRows }} rows. Off = every row (shown page by page).">
+        <input type="checkbox" id="limitRows"> Limit {{ sd_limits.limitRows }} <span class="muted" id="ownLimit" hidden>(query has its own LIMIT)</span></label>{% endif %}
       {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">🩺 Check health</button>{% endif %}
       {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">✨ Analyze with AI</button>{% endif %}
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
@@ -260,6 +264,15 @@ function runTarget() {
 function updateRunLabel() {
   const many = SQLTools.statements(cm.getValue()).length > 1;
   $("run").textContent = cm.somethingSelected() ? "▶ Run selection" : many ? "▶ Run statement at cursor" : "▶ Run";
+  const own = $("ownLimit"), t = runTarget();
+  if (own) own.hidden = !(t && /\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$/i.test(SQLTools.mask(t.text).replace(/[\s;]+$/, "")));
+}
+// "Limit N" tick box: optional, off by default, remembered per browser.
+const limitBox = $("limitRows");
+const limitOn = () => !!(limitBox && limitBox.checked);
+if (limitBox) {
+  try { limitBox.checked = localStorage.getItem("sd-limit") === "1"; } catch (e) {}
+  limitBox.addEventListener("change", () => { try { localStorage.setItem("sd-limit", limitBox.checked ? "1" : "0"); } catch (e) {} });
 }
 cm.on("cursorActivity", updateRunLabel);
 cm.on("change", updateRunLabel);
@@ -398,7 +411,7 @@ function run(opts) {
   out.innerHTML = '<span class="muted">Running…</span>'; $("meta").textContent = "";
   fetch("{% url 'run_adhoc' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
     body: JSON.stringify({sql: target.text, database: dbSel.value, query_id: {{ obj.pk|default:"null" }},
-                          confirm_risk: confirmed})})
+                          confirm_risk: confirmed, limit: limitOn()})})
     .then(r => r.json()).then(d => {
       if (d.needs_confirm) {
         out.innerHTML = '<span class="muted">Not run yet. See the health warning above.</span>';
@@ -413,8 +426,11 @@ function run(opts) {
       showHealth(d.health);
       lastData = d;
       if (!d.error) suggestColumns(d);
-      render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
-      if (!d.error) $("meta").textContent = `${d.rows.length} rows · ${Math.round(performance.now() - t0)} ms`;
+      render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
+        onLimit: limitBox ? () => { limitBox.checked = true; limitBox.dispatchEvent(new Event("change")); run(); } : null});
+      const ms = Math.round(performance.now() - t0);
+      $("meta").textContent = d.error ? "" : `${(d.row_count ?? d.rows.length).toLocaleString()} row${d.row_count === 1 ? "" : "s"}` +
+        `${d.limited ? " (Limit on)" : ""} · ${ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s"}`;
     })
     .catch(e => render(out, {error: String(e)}));
 }
@@ -465,7 +481,7 @@ function checkHealth() {
   if (!target || !target.text.trim()) return;
   $("health").hidden = false; $("health").className = "health"; $("health").textContent = "Checking…";
   fetch("{% url 'analyze' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: target.text, database: dbSel.value})})
+    body: JSON.stringify({sql: target.text, database: dbSel.value, limit: limitOn()})})
     .then(r => r.json()).then(h => h.error ? showHealth({level: "unknown", label: "Can't check", estimate: h.error, findings: []}) : showHealth(h));
 }
 function analyzeAI(force) {
@@ -510,7 +526,7 @@ function runSaved() {
   fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
     .then(d => {
       if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
-      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
+      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25});
     })
     .catch(e => render(out, {error: String(e)}));
 }

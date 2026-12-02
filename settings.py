@@ -70,7 +70,13 @@ TARGET_DB = {
 # Optional: only these databases appear in the sidebar / can be selected (comma-separated).
 # Real isolation comes from MySQL grants on MYSQL_USER.
 ALLOWED_DATABASES = {d.strip() for d in env("ALLOWED_DATABASES", "").split(",") if d.strip()}
-MAX_ROWS = int(env("MAX_ROWS", "1000"))
+# Results: every row is shown (paged) up to a safety cap; above it the user gets a hint, never a cut table.
+LIMIT_ROWS = int(env("LIMIT_ROWS", env("MAX_ROWS", "1000")))        # the optional "Limit N" tick box
+MAX_RESULT_ROWS = int(env("MAX_RESULT_ROWS", "100000"))             # browser safety cap (rows)
+MAX_RESULT_MB = int(env("MAX_RESULT_MB", "50"))                     # browser safety cap (size)
+RESULT_HINT_ROWS = int(env("RESULT_HINT_ROWS", "10000"))            # "large result" hint above this
+RESULT_CACHE_MAX_MB = int(env("RESULT_CACHE_MAX_MB", "5"))          # bigger dashboard results aren't cached
+DOWNLOAD_TIMEOUT_MS = int(env("DOWNLOAD_TIMEOUT_MS", "300000"))      # downloads may run longer than the editor
 MAX_SQL_CHARS = int(env("MAX_SQL_CHARS", "100000"))
 QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
 SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))

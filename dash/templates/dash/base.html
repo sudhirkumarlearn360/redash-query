@@ -15,6 +15,15 @@
 nav{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--border);background:var(--card)}
 nav b{margin-right:auto}a{color:var(--accent);text-decoration:none}
 main{padding:20px;max-width:1400px;margin:auto}
+table.result th.sort{cursor:pointer;user-select:none}table.result th.sort:hover{color:var(--accent)}
+table.result th.asc::after{content:" ▲";font-size:10px}table.result th.desc::after{content:" ▼";font-size:10px}
+.tbl-wrap{overflow:auto}.null{color:var(--muted);font-style:italic;font-size:11px}
+.pager2{display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin-top:8px;font-size:12.5px}
+.pager2 button{padding:2px 9px;background:transparent;color:var(--text);border:1px solid var(--border);border-radius:5px;font-size:12.5px}
+.pager2 button.on{background:var(--accent);border-color:var(--accent);color:var(--card)}
+.pager2 button:disabled{opacity:.4;cursor:default}.pager2 .psz{margin-left:auto}.pager2 select{width:auto;padding:2px 6px}
+.notes{margin-bottom:6px}.toolarge{border:1px solid var(--warn);background:var(--warn-bg);border-radius:8px;padding:10px 12px}
+.toolarge ul{margin:6px 0 0;padding-left:18px}.toolarge button{padding:3px 10px}
 #themeBtn{background:transparent;color:var(--text);border:1px solid var(--border);padding:4px 10px;font-size:13px}
 #themeBtn:hover{border-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:16px}
@@ -61,6 +70,7 @@ label{font-size:12px;color:var(--muted)}
 <main>
 {% for m in messages %}<div class="flash {{ m.tags }}">{{ m }}</div>{% endfor %}
 {% block content %}{% endblock %}</main>
+{{ sd_limits|json_script:"sd-limits" }}
 <script>
 const CSRF = "{{ csrf_token }}";
 // ---- theme: Auto (OS) -> Light -> Dark
@@ -92,25 +102,122 @@ function setTheme(t) {
   chartColors();
 })();
 function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-function render(el, data, chart, x, y){
+const LIM = JSON.parse(document.getElementById("sd-limits").textContent);
+const nf = n => Number(n).toLocaleString();
+const isNull = v => v === null || v === undefined;
+function cellHtml(v) { return isNull(v) ? '<span class="null">NULL</span>' : esc(v); }
+function asNum(v) {
+  if (typeof v === "number") return v;
+  if (typeof v === "string" && /^\s*-?\d+(\.\d+)?(e[+-]?\d+)?\s*$/i.test(v)) return Number(v);
+  return NaN;
+}
+// Numbers (and numeric strings, incl. big integers sent as strings) sort numerically; text naturally.
+function cmpVals(a, b) {
+  if (typeof a === "string" && typeof b === "string" && /^-?\d{16,}$/.test(a) && /^-?\d{16,}$/.test(b)) {
+    const x = BigInt(a), y = BigInt(b); return x < y ? -1 : x > y ? 1 : 0;
+  }
+  const x = asNum(a), y = asNum(b);
+  if (!isNaN(x) && !isNaN(y)) return x - y;
+  if (isNaN(x) !== isNaN(y)) return isNaN(x) ? 1 : -1;          // numbers before text
+  return String(a).localeCompare(String(b), undefined, {numeric: true, sensitivity: "base"});
+}
+// Paged, sortable result table (like Redash). Only the visible page is in the DOM.
+function renderTable(box, data, opts) {
+  const cols = data.columns, rows = data.rows, sizes = [10, 25, 50, 100, 250];
+  const st = {page: 0, size: opts.pageSize || 25, col: -1, dir: 1};
+  let order = rows.map((_, i) => i);
+  function sortNow() {
+    order = rows.map((_, i) => i);
+    if (st.col < 0) return;
+    const c = st.col, d = st.dir;
+    order.sort((i, j) => {
+      const a = rows[i][c], b = rows[j][c];
+      if (isNull(a) || isNull(b)) return isNull(a) === isNull(b) ? i - j : (isNull(a) ? 1 : -1);  // NULLs last
+      return d * cmpVals(a, b) || i - j;                                                         // stable
+    });
+  }
+  function pageButtons(cur, last) {
+    const want = new Set([0, last, cur - 2, cur - 1, cur, cur + 1, cur + 2].filter(p => p >= 0 && p <= last));
+    const list = [...want].sort((a, b) => a - b), out = [];
+    list.forEach((p, k) => { if (k && p - list[k - 1] > 1) out.push('<span class="muted">…</span>');
+      out.push(`<button type="button" data-p="${p}" class="${p === cur ? "on" : ""}">${p + 1}</button>`); });
+    return out.join("");
+  }
+  function draw() {
+    const total = order.length, last = Math.max(0, Math.ceil(total / st.size) - 1);
+    st.page = Math.max(0, Math.min(st.page, last));
+    const start = st.page * st.size, end = Math.min(start + st.size, total);
+    let h = '<div class="tbl-wrap"><table class="result"><thead><tr>' + cols.map((c, i) =>
+      `<th data-c="${i}" class="sort${i === st.col ? (st.dir > 0 ? " asc" : " desc") : ""}" title="Sort by ${esc(c)}">${esc(c)}</th>`
+    ).join("") + "</tr></thead><tbody>";
+    for (let k = start; k < end; k++) h += "<tr>" + rows[order[k]].map(v => "<td>" + cellHtml(v) + "</td>").join("") + "</tr>";
+    h += "</tbody></table></div>";
+    h += '<div class="pager2">' + (total
+      ? `<span class="muted">${nf(start + 1)}–${nf(end)} of ${nf(total)} row${total === 1 ? "" : "s"}</span>`
+      : '<span class="muted">0 rows</span>');
+    if (last > 0) h += `<button type="button" data-p="0" title="First page"${st.page ? "" : " disabled"}>«</button>` +
+      `<button type="button" data-p="${st.page - 1}" title="Previous"${st.page ? "" : " disabled"}>‹</button>` + pageButtons(st.page, last) +
+      `<button type="button" data-p="${st.page + 1}" title="Next"${st.page < last ? "" : " disabled"}>›</button>` +
+      `<button type="button" data-p="${last}" title="Last page"${st.page < last ? "" : " disabled"}>»</button>`;
+    if (total > sizes[0]) h += `<label class="muted psz">Rows per page <select class="psize">${sizes.map(n =>
+      `<option${n === st.size ? " selected" : ""}>${n}</option>`).join("")}</select></label>`;
+    box.innerHTML = h + "</div>";
+  }
+  box.addEventListener("click", e => {
+    const th = e.target.closest("th[data-c]");
+    if (th) {
+      const c = +th.dataset.c;
+      if (st.col !== c) { st.col = c; st.dir = 1; } else if (st.dir === 1) st.dir = -1; else st.col = -1;
+      sortNow(); st.page = 0; draw(); return;
+    }
+    const b = e.target.closest("button[data-p]");
+    if (b && !b.disabled) { st.page = +b.dataset.p; draw(); }
+  });
+  box.addEventListener("change", e => {
+    if (!e.target.classList.contains("psize")) return;
+    const first = st.page * st.size; st.size = +e.target.value; st.page = Math.floor(first / st.size); draw();
+  });
+  draw();
+}
+function tooLarge(el, data, opts) {
+  el.innerHTML = `<div class="toolarge"><b>${esc(data.error)}</b>
+    <div>Nothing was cut off. Choose how to continue:</div><ul>
+    <li>Filter it (<code>WHERE</code>) or aggregate it (<code>GROUP BY</code>), so fewer rows come back.</li>
+    <li>Add a <code>LIMIT</code>${opts.onLimit ? `, or <button type="button" class="tl-limit">Run with Limit ${nf(data.limit_rows || LIM.limitRows)}</button>` : ""}</li>
+    ${opts.downloadHint || ""}</ul></div>`;
+  const b = el.querySelector(".tl-limit"); if (b) b.onclick = opts.onLimit;
+}
+function render(el, data, chart, x, y, opts){
+  opts = opts || {};
   el.innerHTML = "";
+  if (data.code === "too_large") return tooLarge(el, data, opts);
   if (data.error){ el.innerHTML = '<div class="err">'+esc(data.error)+'</div>'; return; }
-  const cols = data.columns, xi = Math.max(cols.indexOf(x),0), yi = cols.indexOf(y) >= 0 ? cols.indexOf(y) : (cols.length > 1 ? 1 : 0);
-  if (chart === "number"){ el.innerHTML = '<div class="num">'+esc(data.rows[0] ? data.rows[0][yi] : "—")+'</div>'; }
-  else if (chart === "table" || !data.rows.length){
-    let h = '<table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>';
-    h += data.rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('');
-    el.innerHTML = h + '</tbody></table>';
+  const cols = data.columns || [], rows = data.rows || [];
+  if (!cols.length) { el.innerHTML = '<div class="muted">Statement ran. It returned no rows.</div>'; return; }
+  const xi = Math.max(cols.indexOf(x),0), yi = cols.indexOf(y) >= 0 ? cols.indexOf(y) : (cols.length > 1 ? 1 : 0);
+  const notes = [];
+  if (data.limited) notes.push(`Showing the first ${nf(LIM.limitRows)} rows because “Limit” is on. Untick it to get every row.`);
+  if (rows.length > LIM.hintRows) notes.push(`Large result: ${nf(rows.length)} rows, shown page by page.`);
+  const yNumeric = rows.some(r => !isNaN(asNum(r[yi])));
+  if (chart !== "table" && chart !== "number" && rows.length && !yNumeric) {
+    notes.push(`“${cols[yi]}” has no numbers to chart, so a table is shown. Pick a numeric Y column.`);
+    chart = "table";
+  }
+  if (["bar", "line", "pie"].includes(chart) && rows.length > 5000) notes.push(`Charting ${nf(rows.length)} points is hard to read. Aggregate with GROUP BY.`);
+  if (chart === "pie" && rows.length > 50) notes.push(`${nf(rows.length)} slices in a pie is hard to read. Group the small ones together.`);
+  if (notes.length) el.insertAdjacentHTML("beforeend", '<div class="notes">' + notes.map(n => '<div class="muted">ℹ️ ' + esc(n) + '</div>').join("") + '</div>');
+  if (chart === "number"){ el.insertAdjacentHTML("beforeend", '<div class="num">'+(rows[0] ? cellHtml(rows[0][yi]) : "—")+'</div>'); }
+  else if (chart === "table" || !rows.length){
+    const box = document.createElement("div"); el.appendChild(box); renderTable(box, {columns: cols, rows}, opts);
   } else {
     const c = document.createElement("canvas"); el.appendChild(c);
     // colours are functions, so a theme switch re-reads them on chart.update()
     const muted = () => cssVar("--muted"), line = () => cssVar("--border"), axis = {ticks: {color: muted}, grid: {color: line}, border: {color: line}};
-    new Chart(c, {type: chart, data: {labels: data.rows.map(r=>r[xi]),
-      datasets: [{label: cols[yi], data: data.rows.map(r=>r[yi]), ...(chart === "pie" ? {borderColor: () => cssVar("--card")} : {})}]},
+    new Chart(c, {type: chart, data: {labels: rows.map(r=>r[xi]),
+      datasets: [{label: cols[yi], data: rows.map(r=>asNum(r[yi])), ...(chart === "pie" ? {borderColor: () => cssVar("--card")} : {})}]},
       options: {responsive: true, scales: chart === "pie" ? {} : {x: axis, y: axis},
                 plugins: {legend: {display: chart === "pie", labels: {color: muted}}}}});
   }
-  if (data.truncated) el.insertAdjacentHTML("beforeend", '<div class="muted">Showing first rows only (row limit reached).</div>');
 }
 </script>
 {% block js %}{% endblock %}

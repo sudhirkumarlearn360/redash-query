@@ -24,6 +24,9 @@ FORBIDDEN = [
     (re.compile(r"\bfor\s+(update|share)\b|\block\s+in\s+share\s+mode\b", re.I), "Locking reads are not allowed."),
     (re.compile(r"\b(get_lock|release_lock|sleep|benchmark)\s*\(", re.I), "That function is not allowed."),
     (re.compile(r"[`\"]?\b(mysql|performance_schema|sys)\b[`\"]?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
+    # EXPLAIN ANALYZE really executes the query, which would sidestep the heavy-query approval.
+    (re.compile(r"^\s*(explain|describe|desc)\b[\s\S]*?\banalyze\b", re.I),
+     "EXPLAIN ANALYZE runs the whole query. Use 🩺 Check health for an estimate instead."),
 ]
 
 
@@ -34,6 +37,27 @@ class QueryError(Exception):
 
 
 ER_QUERY_TIMEOUT = 3024
+ER_CONNECTION_LOST = (2006, 2013)
+
+
+class ResultTooLarge(QueryError):
+    """More rows/bytes than the browser safety cap. Nothing is cut silently: the caller shows a hint."""
+
+    def __init__(self, message, reason):
+        super().__init__(message, "too_large")
+        self.reason = reason       # "rows" or "size"
+
+
+def _friendly(e):
+    """MySQL error -> QueryError with a plain message (and the MySQL error number)."""
+    code = e.args[0] if len(e.args) > 1 else None
+    msg = str(e.args[-1])
+    if code == ER_QUERY_TIMEOUT:
+        msg = (f"Stopped after {settings.QUERY_TIMEOUT_MS // 1000} s (QUERY_TIMEOUT_MS): the query took too long. "
+               "Add a WHERE filter, aggregate with GROUP BY, or add a LIMIT.")
+    elif code in ER_CONNECTION_LOST:
+        msg = "Lost the connection to the database while running. Try again."
+    return QueryError(msg, code)
 
 
 def _mask(sql):
@@ -111,14 +135,48 @@ def check_sql(sql):
     return sql[a:b].strip()
 
 
+JS_SAFE_INT = 2 ** 53
+
+
 def _clean(v):
+    """Make a MySQL value JSON-safe without losing anything:
+    big integers / long decimals become strings (JavaScript would round them), binary that
+    isn't text becomes 0x-hex, dates become ISO-like strings."""
     if isinstance(v, (datetime.date, datetime.datetime, datetime.time, datetime.timedelta)):
         return str(v)
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return v if -JS_SAFE_INT < v < JS_SAFE_INT else str(v)
     if isinstance(v, decimal.Decimal):
-        return float(v)
-    if isinstance(v, bytes):
-        return v.decode("utf-8", "replace")
+        if not v.is_finite():
+            return str(v)
+        digits = len(v.as_tuple().digits)
+        if digits > 15:
+            return str(v)
+        return int(v) if v == v.to_integral_value() and v.as_tuple().exponent >= 0 else float(v)
+    if isinstance(v, (bytes, bytearray)):
+        try:
+            return bytes(v).decode("utf-8")
+        except UnicodeDecodeError:
+            return "0x" + bytes(v).hex()
     return v
+
+
+def unique_columns(names):
+    """SELECT a.id, b.id -> ['id', 'id_2'] so charts, X/Y pickers and JSON keys stay unambiguous."""
+    seen, out = {}, []
+    for name in names:
+        base, n = name, seen.get(name, 0)
+        seen[name] = n + 1
+        if n:
+            name = f"{base}_{n + 1}"
+            while name in seen:
+                n += 1
+                name = f"{base}_{n + 1}"
+            seen[name] = 1
+        out.append(name)
+    return out
 
 
 SYSTEM_DBS = {"information_schema", "mysql", "performance_schema", "sys"}
@@ -145,7 +203,7 @@ def _meta(sql, params=()):
             cur.execute(sql, params)
             return cur.fetchall()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
+        raise _friendly(e)
     finally:
         conn.close()
 
@@ -206,46 +264,146 @@ def schema(database, refresh=False):
     return out
 
 
-def with_row_limit(sql):
-    """Add LIMIT to SELECT/WITH queries that don't end with one, so MySQL stops early
-    instead of sending millions of rows that we would throw away."""
+def with_row_limit(sql, n):
+    """Add 'LIMIT n' to SELECT/WITH queries that don't end with a LIMIT already."""
     masked = _mask(sql)  # comments blanked: "... LIMIT 5 -- note" still counts as having a LIMIT
     first = re.match(r"\s*([A-Za-z]+)", masked)
     if first and first.group(1).upper() in ("SELECT", "WITH") and not ENDS_WITH_LIMIT.search(masked.rstrip()):
-        return f"{sql}\nLIMIT {settings.MAX_ROWS + 1}"  # newline: safe after a trailing -- comment
+        return f"{sql}\nLIMIT {int(n)}"  # newline: safe after a trailing -- comment
     return sql
 
 
-def run(sql, database=None):
-    sql = with_row_limit(check_sql(sql))
+def has_own_limit(sql):
+    return with_row_limit(sql, 1) == sql
+
+
+def guarded_sql(sql, limit=False):
+    """The SQL actually sent to MySQL. limit=True: the user's 'Limit N' tick box. Otherwise a
+    guard 'LIMIT cap+1' so MySQL stops right after the browser cap (we then report 'too large',
+    never a silently cut table)."""
+    sql = check_sql(sql)
+    return with_row_limit(sql, settings.LIMIT_ROWS if limit else settings.MAX_RESULT_ROWS + 1)
+
+
+def _open(database, timeout_ms):
+    """Read-only connection + unbuffered cursor (rows stream instead of all landing in memory)."""
     if database and database not in list_databases():
         raise QueryError(f"Unknown database: {database}")
     conn = _connect(database)
+    cur = conn.cursor(pymysql.cursors.SSCursor)
     try:
-        with conn.cursor() as cur:
-            # Defence in depth: read-only transaction + server-side timeout.
-            cur.execute("SET SESSION TRANSACTION READ ONLY")
-            cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(settings.QUERY_TIMEOUT_MS)}")
-            cur.execute("START TRANSACTION READ ONLY")
-            cur.execute(sql)
-            columns = [d[0] for d in cur.description or []]
-            rows = cur.fetchmany(settings.MAX_ROWS + 1)
+        # Defence in depth: read-only transaction + server-side timeout.
+        cur.execute("SET SESSION TRANSACTION READ ONLY")
+        cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
+        cur.execute("START TRANSACTION READ ONLY")
+    except pymysql.MySQLError as e:
+        conn.close()
+        raise _friendly(e)
+    return conn, cur
+
+
+def _abort(conn, cur=None):
+    """Stop a query whose rows we no longer want. Closing an unbuffered cursor normally would
+    read ALL remaining rows first, so: KILL QUERY from a second connection, then drop the socket."""
+    try:
+        killer = _connect()
+        try:
+            with killer.cursor() as k:
+                k.execute("KILL QUERY %s", (conn.thread_id(),))
+        finally:
+            killer.close()
+    except (QueryError, pymysql.MySQLError):
+        pass                                  # the socket close below still ends it
+    conn._force_close()
+    # Tell PyMySQL the result is finished, so garbage collection doesn't try to drain the
+    # (now closed) socket and print "Exception ignored" warnings.
+    if cur is not None:
+        result = getattr(cur, "_result", None)
+        if result is not None:
+            result.unbuffered_active = False
+        cur.connection = None
+    conn._result = None
+
+
+def run(sql, database=None, limit=False):
+    """Run one read-only statement and return every row, up to the browser safety cap.
+    -> {columns, rows, row_count, limited, bytes} or raises ResultTooLarge / QueryError."""
+    own_limit = has_own_limit(check_sql(sql))
+    sql = guarded_sql(sql, limit)
+    cap, max_bytes = settings.MAX_RESULT_ROWS, settings.MAX_RESULT_MB * 1024 * 1024
+    conn, cur = _open(database, settings.QUERY_TIMEOUT_MS)
+    rows, size, over = [], 0, None
+    try:
+        cur.execute(sql)
+        columns = unique_columns([d[0] for d in cur.description or []])
+        while cur.description and not over:
+            batch = cur.fetchmany(2000)
+            if not batch:
+                break
+            for raw in batch:
+                row = [_clean(v) for v in raw]
+                size += sum(len(v) if isinstance(v, str) else 8 for v in row) + 4 * len(row)
+                rows.append(row)
+                if len(rows) > cap:
+                    over = "rows"
+                    break
+                if size > max_bytes:
+                    over = "size"
+                    break
+        if not over:
             conn.rollback()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
+        over = over or "error"
+        raise _friendly(e)
     finally:
-        conn.close()
-    truncated = len(rows) > settings.MAX_ROWS
-    rows = [[_clean(v) for v in r] for r in rows[: settings.MAX_ROWS]]
-    return {"columns": columns, "rows": rows, "truncated": truncated}
+        if over:
+            _abort(conn, cur)
+        else:
+            conn.close()
+    if over == "rows":
+        raise ResultTooLarge(f"This query returns more than {cap:,} rows — too many to show in the browser.", "rows")
+    if over == "size":
+        raise ResultTooLarge(f"This result is larger than {settings.MAX_RESULT_MB} MB — too big to show in the "
+                             "browser.", "size")
+    return {"columns": columns, "rows": rows, "row_count": len(rows), "bytes": size,
+            "has_result": bool(columns),
+            "limited": bool(limit and not own_limit and len(rows) >= settings.LIMIT_ROWS)}
 
 
-def explain(sql, database=None, timeout_ms=5000):
+def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000):
+    """Generator for downloads: yields the column list, then lists of cleaned rows. No row cap.
+    The connection is closed (or the query killed) whenever the consumer stops early."""
+    sql = check_sql(sql)
+    if limit:
+        sql = with_row_limit(sql, settings.LIMIT_ROWS)
+    conn, cur = _open(database, timeout_ms or settings.DOWNLOAD_TIMEOUT_MS)
+    finished = False
+    try:
+        try:
+            cur.execute(sql)
+            yield unique_columns([d[0] for d in cur.description or []])
+            while cur.description:
+                rows = cur.fetchmany(batch)
+                if not rows:
+                    break
+                yield [[_clean(v) for v in r] for r in rows]
+            conn.rollback()
+            finished = True
+        except pymysql.MySQLError as e:
+            raise _friendly(e)
+    finally:
+        if finished:
+            conn.close()
+        else:
+            _abort(conn, cur)     # error, timeout or the client went away: stop MySQL too
+
+
+def explain(sql, database=None, timeout_ms=5000, limit=False):
     """EXPLAIN FORMAT=JSON for a SELECT/WITH (planned, not executed). Returns (plan, sql_checked)
     or (None, sql_checked) for statements that can't be explained."""
     import json
 
-    checked = with_row_limit(check_sql(sql))
+    checked = guarded_sql(sql, limit)          # plan exactly what run() will send
     first = re.match(r"\s*([A-Za-z]+)", _mask(checked))
     if not first or first.group(1).upper() not in ("SELECT", "WITH"):
         return None, checked
@@ -263,7 +421,7 @@ def explain(sql, database=None, timeout_ms=5000):
             version = cur.fetchone()[0]
             conn.rollback()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
+        raise _friendly(e)
     finally:
         conn.close()
     plan = json.loads(row[0])

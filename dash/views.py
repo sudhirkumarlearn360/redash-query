@@ -33,6 +33,13 @@ def _json_body(request):
     return body if isinstance(body, dict) else None
 
 
+def _too_large(e, health):
+    """413 with a hint instead of a silently cut table."""
+    return JsonResponse({"error": str(e), "code": "too_large", "reason": e.reason,
+                         "cap": settings.MAX_RESULT_ROWS, "cap_mb": settings.MAX_RESULT_MB,
+                         "limit_rows": settings.LIMIT_ROWS, "health": health}, status=413)
+
+
 def _int(value, default=None):
     """Lenient int for form/JSON input: bad values become `default` instead of a 500."""
     try:
@@ -483,7 +490,8 @@ def run_adhoc(request):
     query_id = _int(body.get("query_id"))
     query_id = query_id if query_id and Query.objects.filter(pk=query_id).exists() else None
     # Health gate: EXPLAIN first (cheap, cached). Heavy queries need approval (approvers: a confirm).
-    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True)
+    limit = body.get("limit") is True
+    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit)
     if query_id:
         saved = Query.objects.get(pk=query_id)
         if saved.fingerprint == fingerprint(db, sql):
@@ -504,9 +512,13 @@ def run_adhoc(request):
                    override=verdict == approvals.OVERRIDE)
     start = time.monotonic()
     try:
-        data = runner.run(sql, db or None)
-        run.rows = len(data["rows"])
+        data = runner.run(sql, db or None, limit=limit)
+        run.rows = data["row_count"]
+        data.pop("bytes", None)
         resp = JsonResponse({**data, "health": health})
+    except runner.ResultTooLarge as e:
+        run.ok, run.error = False, str(e)
+        resp = _too_large(e, health)
     except runner.QueryError as e:
         run.ok, run.error = False, str(e)
         resp = JsonResponse({"error": str(e), "health": health}, status=400)
@@ -532,10 +544,13 @@ def run_saved(request, pk):
     if data is None:
         try:
             data = runner.run(q.sql, q.database or None)
+        except runner.ResultTooLarge as e:
+            return _too_large(e, None)
         except runner.QueryError as e:
             return JsonResponse({"error": str(e)}, status=400)
         data["fetched_at"] = timezone.now().isoformat()
-        cache.set(key, data, settings.RESULT_CACHE_SECONDS)
+        if data.pop("bytes", 0) <= settings.RESULT_CACHE_MAX_MB * 1024 * 1024:   # don't bloat the cache
+            cache.set(key, data, settings.RESULT_CACHE_SECONDS)
     return JsonResponse(data)
 
 
@@ -548,7 +563,8 @@ def analyze(request):
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "Send a JSON object."}, status=400)
-    return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None)))
+    return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None,
+                                                         limit=body.get("limit") is True)))
 
 
 @login_required

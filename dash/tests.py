@@ -76,14 +76,17 @@ class RowLimitTests(TestCase):
     def test_adds_limit_when_missing(self):
         from django.conf import settings
         from .runner import with_row_limit
-        self.assertTrue(with_row_limit("SELECT * FROM t").endswith(f"LIMIT {settings.MAX_ROWS + 1}"))
-        self.assertIn("\nLIMIT", with_row_limit("SELECT * FROM t -- trailing comment"))
+        from .runner import guarded_sql
+        self.assertTrue(with_row_limit("SELECT * FROM t", 7).endswith("LIMIT 7"))
+        self.assertIn("\nLIMIT", with_row_limit("SELECT * FROM t -- trailing comment", 7))
+        self.assertTrue(guarded_sql("SELECT * FROM t").endswith(f"LIMIT {settings.MAX_RESULT_ROWS + 1}"))
+        self.assertTrue(guarded_sql("SELECT * FROM t", limit=True).endswith(f"LIMIT {settings.LIMIT_ROWS}"))
 
     def test_keeps_existing_limit_and_non_select(self):
         from .runner import with_row_limit
         for sql in ["SELECT * FROM t LIMIT 10", "SELECT * FROM t LIMIT 5, 10",
                     "SELECT * FROM t limit 10 offset 20", "SHOW TABLES", "DESCRIBE t"]:
-            self.assertEqual(with_row_limit(sql), sql)
+            self.assertEqual(with_row_limit(sql, 7), sql)
 
 
 class CheckSqlTests(TestCase):
@@ -143,7 +146,16 @@ class CheckSqlTests(TestCase):
 
     def test_limit_detected_before_trailing_comment(self):
         from .runner import with_row_limit
-        self.assertEqual(with_row_limit("SELECT * FROM t LIMIT 5 -- note"), "SELECT * FROM t LIMIT 5 -- note")
+        self.assertEqual(with_row_limit("SELECT * FROM t LIMIT 5 -- note", 7), "SELECT * FROM t LIMIT 5 -- note")
+
+    def test_explain_analyze_is_blocked(self):
+        """EXPLAIN ANALYZE executes the query: it would bypass the heavy-query approval."""
+        for sql in ["EXPLAIN ANALYZE SELECT * FROM big a, big b", "explain\nanalyze select 1",
+                    "DESC ANALYZE SELECT 1", "-- note\nEXPLAIN ANALYZE SELECT 1", "DESCRIBE ANALYZE SELECT 1"]:
+            with self.assertRaises(QueryError, msg=sql):
+                check_sql(sql)
+        for sql in ["EXPLAIN SELECT 1", "EXPLAIN FORMAT=JSON SELECT 1", "DESCRIBE t", "SELECT 1 AS analyze_me"]:
+            check_sql(sql)
 
     def test_normal_comments_and_quotes_still_work(self):
         check_sql("SELECT 1 -- a normal comment\nFROM dual")
@@ -158,14 +170,14 @@ class CheckSqlTests(TestCase):
             check_sql("SELECT 1; DROP TABLE t")
 
 
-def fake_analyze(sql, database=None):
+def fake_analyze(sql, database=None, limit=False):
     """Test double for the health check: SQL mentioning 'big' is heavy (Will choke)."""
     heavy = "big" in (sql or "").lower()
     return {"level": "choke" if heavy else "fast", "label": "Will choke" if heavy else "Fast", "estimate": "",
             "findings": [], "tables": [], "examined_rows": 10**9 if heavy else 1}
 
 
-RESULT = {"columns": ["x"], "rows": [[1]], "truncated": False}
+RESULT = {"columns": ["x"], "rows": [[1]], "row_count": 1, "bytes": 8, "limited": False}
 
 
 @override_settings(CACHES=LOCMEM)
@@ -506,6 +518,26 @@ class AnalyzerTests(TestCase):
         scans = [f for f in r["findings"] if f["title"].startswith("Full table scan")]
         self.assertTrue(all(f["severity"] == "warn" for f in scans))
 
+    def test_limit_gives_no_credit_with_a_filter_or_join(self):
+        """A WHERE filter or a join makes MySQL's 'stops after N rows' estimate unreliable
+        (rare matches still scan everything), so LIMIT must not downgrade a big scan."""
+        from .models import is_heavy
+        scan = {"operation": "Table scan on queue_student", "access_type": "table", "table_name": "queue_student",
+                "schema_name": "counselqueue", "estimated_rows": 5_000_000.0}
+        filt = {"operation": "Filter: (rare = 1)", "access_type": "filter", "filter_columns": ["rare"],
+                "estimated_rows": 500_000.0, "inputs": [scan]}
+        plan = {"query_plan": {"operation": "Limit: 10 row(s)", "access_type": "limit", "limit": 10,
+                               "estimated_rows": 10.0, "inputs": [filt]}}
+        r = self._analyze_with(plan, rows=5_000_000, sql="SELECT * FROM queue_student WHERE rare = 1 LIMIT 10")
+        self.assertTrue(is_heavy(r["level"]), r["level"])
+        from .analyzer import parse_plan
+        joined = {"query_plan": {"operation": "Limit", "access_type": "limit", "limit": 10, "estimated_rows": 10.0,
+                                 "inputs": [{"operation": "join", "access_type": "join", "join_algorithm": "hash",
+                                             "hash_condition": ["a=b"], "estimated_rows": 5e6,
+                                             "inputs": [scan, dict(scan, estimated_rows=100.0)]}]}}
+        self.assertGreater(parse_plan(joined)["examined"], 5_000_000)
+        self.assertFalse(parse_plan(joined)["early_stop"])
+
     def test_explain_timeout_is_heavy_but_syntax_error_is_not(self):
         from . import analyzer, runner
         from .models import is_heavy
@@ -546,7 +578,7 @@ class RunGateTests(TestCase):
         self.client.force_login(self.user)
         choke = {"level": "choke", "label": "Will choke", "estimate": "", "findings": [], "tables": []}
         with patch.object(analyzer, "analyze", return_value=choke), \
-             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "truncated": False}) as run:
+             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "row_count": 1, "bytes": 8, "limited": False}) as run:
             r = self.post()
             self.assertEqual(r.status_code, 409)
             self.assertTrue(r.json()["needs_confirm"])
@@ -561,7 +593,7 @@ class RunGateTests(TestCase):
         from . import analyzer, runner
         fast = {"level": "fast", "label": "Fast", "estimate": "", "findings": [], "tables": []}
         with patch.object(analyzer, "analyze", return_value=fast), \
-             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "truncated": False}):
+             patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "row_count": 1, "bytes": 8, "limited": False}):
             r = self.post()
         self.assertEqual(r.status_code, 200)
         self.assertEqual(r.json()["health"]["level"], "fast")
@@ -789,7 +821,7 @@ class CacheVersionTests(TestCase):
                 return [meta["row"]]
             return [("queue_student", "id")]
 
-        def fake_explain(s, db):
+        def fake_explain(s, db, limit=False):
             calls["explain"] += 1
             return _fixture("explain_v2_join_lookup"), s
 
@@ -979,3 +1011,137 @@ class EditorFormTests(TestCase):
         self.assertEqual(r.status_code, 200)
         self.assertContains(r, "This field is required")
         self.assertFalse(Query.objects.filter(name="x").exists())
+
+
+class FakeCursor:
+    """Unbuffered-cursor stand-in: serves rows in fetchmany() batches and records statements."""
+
+    def __init__(self, rows, columns=("id",), error=None):
+        self.rows, self.description, self.error, self.sql = list(rows), None, error, []
+        self._columns = columns
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        if sql.startswith(("SET", "START")):
+            return
+        if self.error:
+            raise self.error
+        self.description = [(c,) for c in self._columns] if self._columns else None
+
+    def fetchmany(self, n):
+        out, self.rows = self.rows[:n], self.rows[n:]
+        return out
+
+
+class FakeConn:
+    def __init__(self):
+        self.closed = self.rolled_back = False
+
+    def rollback(self):
+        self.rolled_back = True
+
+    def close(self):
+        self.closed = True
+
+
+@override_settings(MAX_RESULT_ROWS=5, MAX_RESULT_MB=1, LIMIT_ROWS=3)
+class RunnerTests(TestCase):
+    def _run(self, rows, sql="SELECT id FROM t", columns=("id",), error=None, **kw):
+        from . import runner
+        cur, conn = FakeCursor(rows, columns, error), FakeConn()
+        with patch.object(runner, "_open", return_value=(conn, cur)), \
+             patch.object(runner, "_abort") as abort:
+            try:
+                return runner.run(sql, **kw), cur, conn, abort
+            except QueryError as e:
+                return e, cur, conn, abort
+
+    def test_all_rows_up_to_the_cap(self):
+        data, cur, conn, abort = self._run([(i,) for i in range(5)])
+        self.assertEqual((data["row_count"], data["limited"]), (5, False))
+        self.assertTrue(cur.sql[-1].endswith("LIMIT 6"))          # guard = cap + 1, MySQL stops early
+        self.assertTrue(conn.closed)
+        abort.assert_not_called()
+
+    def test_over_the_cap_is_an_explicit_error_and_the_query_is_stopped(self):
+        from .runner import ResultTooLarge
+        err, cur, conn, abort = self._run([(i,) for i in range(50)], sql="SELECT id FROM t LIMIT 50")
+        self.assertIsInstance(err, ResultTooLarge)
+        self.assertEqual((err.code, err.reason), ("too_large", "rows"))
+        abort.assert_called_once_with(conn, cur)                   # killed, not drained
+        self.assertFalse(conn.closed)
+
+    def test_size_cap(self):
+        from .runner import ResultTooLarge
+        err, *_ = self._run([("x" * 600_000,), ("y" * 600_000,)], columns=("txt",))
+        self.assertIsInstance(err, ResultTooLarge)
+        self.assertEqual(err.reason, "size")
+
+    def test_limit_tick_box(self):
+        data, cur, *_ = self._run([(1,), (2,), (3,)], limit=True)
+        self.assertTrue(cur.sql[-1].endswith("LIMIT 3"))
+        self.assertTrue(data["limited"])
+        data, cur, *_ = self._run([(1,)], sql="SELECT id FROM t LIMIT 1", limit=True)
+        self.assertFalse(data["limited"])                          # user's own LIMIT wins
+        self.assertEqual(cur.sql[-1], "SELECT id FROM t LIMIT 1")
+
+    def test_values_keep_full_precision(self):
+        import datetime
+        import decimal
+        row = (2 ** 63 - 1, 42, decimal.Decimal("12345678901234567890.12"), decimal.Decimal("2.50"),
+               decimal.Decimal("10"), b"\xff\x00\x10", "नमस्ते".encode(), None, datetime.date(2026, 1, 2), True)
+        data, *_ = self._run([row], columns=tuple("abcdefghij"))
+        self.assertEqual(data["rows"][0], ["9223372036854775807", 42, "12345678901234567890.12", 2.5, 10,
+                                           "0xff0010", "नमस्ते", None, "2026-01-02", True])
+
+    def test_duplicate_column_names_are_made_unique(self):
+        from .runner import unique_columns
+        self.assertEqual(unique_columns(["id", "id", "name", "id", "id_2"]), ["id", "id_2", "name", "id_3", "id_2_2"])
+        data, *_ = self._run([(1, 2)], sql="SELECT a.id, b.id FROM a JOIN b", columns=("id", "id"))
+        self.assertEqual(data["columns"], ["id", "id_2"])
+
+    def test_statement_without_result_set(self):
+        data, *_ = self._run([], sql="SHOW TABLES", columns=())
+        self.assertEqual((data["columns"], data["rows"], data["has_result"]), ([], [], False))
+
+    def test_timeout_and_lost_connection_messages(self):
+        import pymysql
+        err, cur, conn, abort = self._run([], error=pymysql.err.OperationalError(3024, "max exec time exceeded"))
+        self.assertIn("took too long", str(err))
+        self.assertEqual(err.code, 3024)
+        abort.assert_called_once()                                 # connection state unknown: drop it
+        err, *_ = self._run([], error=pymysql.err.OperationalError(2013, "Lost connection"))
+        self.assertIn("Lost the connection", str(err))
+
+
+@override_settings(CACHES=LOCMEM, MAX_RESULT_ROWS=5)
+class TooLargeApiTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.user = User.objects.create_user("an", password="pw")
+        self.user.groups.add(Group.objects.get(name="Analysts"))
+        self.client.force_login(self.user)
+
+    def test_editor_and_saved_runs_return_413_with_a_hint(self):
+        from . import analyzer, runner
+        with patch.object(analyzer, "analyze", side_effect=fake_analyze), \
+             patch.object(runner, "run", side_effect=runner.ResultTooLarge("too many", "rows")):
+            r = self.client.post("/api/run/", json.dumps({"sql": "SELECT 1"}), content_type="application/json",
+                                 HTTP_HOST="localhost")
+            self.assertEqual(r.status_code, 413)
+            self.assertEqual((r.json()["code"], r.json()["cap"]), ("too_large", 5))
+            self.assertFalse(QueryRun.objects.get().ok)
+            q = Query.objects.create(name="q", sql="SELECT 1", owner=self.user, health_level="fast")
+            self.assertEqual(self.client.get(f"/api/query/{q.pk}/", HTTP_HOST="localhost").status_code, 413)
+
+    @override_settings(RESULT_CACHE_MAX_MB=0)
+    def test_big_results_are_not_cached(self):
+        from . import analyzer, runner
+        q = Query.objects.create(name="q", sql="SELECT 1", owner=self.user, health_level="fast")
+        res = {"columns": ["x"], "rows": [[1]], "row_count": 1, "bytes": 10, "limited": False}
+        with patch.object(analyzer, "analyze", side_effect=fake_analyze), \
+             patch.object(runner, "run", side_effect=lambda *a, **k: dict(res)) as run:
+            self.client.get(f"/api/query/{q.pk}/", HTTP_HOST="localhost")
+            self.client.get(f"/api/query/{q.pk}/", HTTP_HOST="localhost")
+        self.assertEqual(run.call_count, 2)
