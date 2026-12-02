@@ -695,11 +695,10 @@ class AITests(TestCase):
         self.assertEqual(restore_literals(masked, mapping), "SELECT 1 FROM t WHERE a = 'x' AND b = 'it''s' AND c = 'x' AND d = \"dq\" \n")
 
     def test_unsafe_or_invented_suggestions_are_dropped(self):
-        for bad in ["DELETE FROM t", "SELECT 1; DROP TABLE t", "SELECT a FROM t WHERE x = '<s9>'"]:
+        for i, bad in enumerate(["DELETE FROM t", "SELECT 1; DROP TABLE t", "SELECT a FROM t WHERE x = '<s9>'"]):
             from django.core.cache import cache
             cache.clear()
-            QueryAnalysis.objects.all().delete()
-            out, _ = self.review({**AI_RESULT, "suggested_sql": bad})
+            out, _ = self.review({**AI_RESULT, "suggested_sql": bad}, sql=f"SELECT {i + 10}")
             self.assertIsNone(out["suggested_sql"], bad)
             self.assertTrue(out["suggestion_note"])
 
@@ -1854,7 +1853,7 @@ class AppWideTests(TestCase):
 @SSO
 class AdminSSOTests(TestCase):
     def setUp(self):
-        self.admin = _person("boss@careers360.com", role="Approvers", is_staff=True, is_superuser=True)
+        self.admin = _person("boss@careers360.com", role="Admins", is_staff=True, is_superuser=True)   # the Owner
         self.client.force_login(self.admin)
 
     def test_admin_login_and_password_pages(self):
@@ -1873,8 +1872,8 @@ class AdminSSOTests(TestCase):
     def test_add_person_by_email_and_role(self):
         page = self.client.get("/admin/auth/user/add/").content.decode()
         self.assertNotIn("password", page.lower().split("<form")[1].split("</form>")[0].replace("password_change", ""))
-        r = self.client.post("/admin/auth/user/add/", {"email": "new.person@entrance360.in", "role":
-                             Group.objects.get(name="Analysts").pk, "first_name": "", "last_name": ""})
+        r = self.client.post("/admin/auth/user/add/", {"email": "new.person@entrance360.in", "role": "analyst",
+                                                       "first_name": "", "last_name": ""})
         self.assertEqual(r.status_code, 302, r.content.decode()[:2000])
         u = User.objects.get(email="new.person@entrance360.in")
         self.assertEqual(u.username, "new.person@entrance360.in")
@@ -1882,7 +1881,7 @@ class AdminSSOTests(TestCase):
         self.assertTrue(u.has_perm("dash.run_adhoc"))
 
     def test_add_person_refuses_duplicates_and_other_domains(self):
-        analysts = Group.objects.get(name="Analysts").pk
+        analysts = "analyst"
         for email in ["BOSS@careers360.com", "someone@gmail.com", ""]:
             r = self.client.post("/admin/auth/user/add/", {"email": email, "role": analysts})
             self.assertEqual(r.status_code, 200, email)
@@ -1892,7 +1891,8 @@ class AdminSSOTests(TestCase):
         _person("ravi@careers360.in", role="Viewers")
         page = self.client.get("/admin/auth/user/").content.decode()
         self.assertIn("ravi@careers360.in", page)
-        self.assertIn("Viewers", page)
+        self.assertIn("Viewer", page)
+        self.assertIn("★ Owner", page)
         self.assertNotIn('value="delete_selected"', page)
         self.assertEqual(self.client.get(f"/admin/auth/user/{self.admin.pk}/delete/").status_code, 403)
 
@@ -1910,7 +1910,7 @@ class AdminSSOTests(TestCase):
         sso.match_user(_claims())
         r = self.client.post(f"/admin/auth/user/{p.pk}/change/", {
             "email": "asha.new@careers360.com", "first_name": "Asha", "last_name": "Rao", "is_active": "on",
-            "groups": [Group.objects.get(name="Analysts").pk], "sso-TOTAL_FORMS": "1", "sso-INITIAL_FORMS": "1",
+            "role": "analyst", "sso-TOTAL_FORMS": "1", "sso-INITIAL_FORMS": "1",
             "sso-MIN_NUM_FORMS": "0", "sso-MAX_NUM_FORMS": "1", "sso-0-id": SSOIdentity.objects.get().pk,
             "sso-0-user": p.pk})
         self.assertEqual(r.status_code, 302, r.content.decode()[:3000])
@@ -1998,28 +1998,26 @@ class SSOSecurityTests(TestCase):
         self.assertEqual(sso.clean_next(req, "http://testserver/dashboards/3/?edit=1"), "/dashboards/3/?edit=1")
         self.assertEqual(sso.clean_next(req, "/queries/?scope=mine"), "/queries/?scope=mine")
 
-    def test_staff_cannot_take_over_admin_accounts(self):
-        from django.contrib.auth.models import Permission
-        boss = _person("boss@careers360.com", role="Approvers", is_staff=True, is_superuser=True)
-        staff = _person("helper@careers360.com", role="Approvers", is_staff=True)
-        staff.user_permissions.add(*Permission.objects.filter(codename__in=["view_user", "change_user"]))
+    def test_admin_cannot_take_over_the_owner_or_other_admins(self):
+        boss = _person("boss@careers360.com", role="Admins", is_staff=True, is_superuser=True)
+        helper = _person("helper@careers360.com", role="Admins", is_staff=True)
+        other_admin = _person("other@careers360.com", role="Admins", is_staff=True)
         plain = _person("plain@careers360.com", role="Viewers")
-        self.client.force_login(staff)
-        # can't open or post a change to a superuser (or another staff account)
-        self.assertEqual(self.client.post(f"/admin/auth/user/{boss.pk}/change/",
-                                          {"email": "mine@careers360.com", "is_active": "on"}).status_code, 403)
-        boss.refresh_from_db()
-        self.assertEqual(boss.email, "boss@careers360.com")
-        # can still manage ordinary people
+        self.client.force_login(helper)
+        for target in (boss, other_admin):
+            self.assertEqual(self.client.post(f"/admin/auth/user/{target.pk}/change/",
+                                              {"email": "mine@careers360.com", "is_active": "on"}).status_code, 403)
+            target.refresh_from_db()
+            self.assertNotEqual(target.email, "mine@careers360.com")
         self.assertEqual(self.client.get(f"/admin/auth/user/{plain.pk}/change/").status_code, 200)
-        # bulk actions skip admin accounts and themselves
-        for action in ("deactivate", "sign_out_everywhere"):
+        for action in ("turn_off_access", "sign_out_everywhere"):
             self.client.post("/admin/auth/user/", {"action": action,
-                                                   "_selected_action": [boss.pk, staff.pk, plain.pk]})
-        boss.refresh_from_db(); staff.refresh_from_db(); plain.refresh_from_db()
-        self.assertTrue(boss.is_active and staff.is_active)
+                                                   "_selected_action": [boss.pk, helper.pk, other_admin.pk, plain.pk]})
+        for u in (boss, helper, other_admin, plain):
+            u.refresh_from_db()
+        self.assertTrue(boss.is_active and helper.is_active and other_admin.is_active)
         self.assertFalse(plain.is_active)
-        self.assertFalse(LoginEvent.objects.filter(method="admin_signout", user__in=[boss, staff]).exists())
+        self.assertFalse(LoginEvent.objects.filter(method="admin_signout", user__in=[boss, helper, other_admin]).exists())
 
     def test_actions_need_change_permission(self):
         from django.contrib.auth.models import Permission
@@ -2028,7 +2026,321 @@ class SSOSecurityTests(TestCase):
         plain = _person("plain@careers360.com", role="Viewers")
         self.client.force_login(viewer_staff)
         page = self.client.get("/admin/auth/user/").content.decode()
-        self.assertNotIn('value="deactivate"', page)
-        self.client.post("/admin/auth/user/", {"action": "deactivate", "_selected_action": [plain.pk]})
+        self.assertNotIn('value="turn_off_access"', page)
+        self.client.post("/admin/auth/user/", {"action": "turn_off_access", "_selected_action": [plain.pk]})
         plain.refresh_from_db()
         self.assertTrue(plain.is_active)
+
+
+# ================================================================ Owner / Admin roles and the audit log
+from django.db import IntegrityError, transaction  # noqa: E402
+
+import re  # noqa: E402
+
+from .models import AuditLog, Dashboard, LogProtected  # noqa: E402
+
+
+def _owner(email="owner@careers360.com"):
+    return _person(email, role="Admins", is_staff=True, is_superuser=True)
+
+
+def _admin(email="adm@careers360.com"):
+    return _person(email, role="Admins", is_staff=True)
+
+
+@SSO
+class RoleRuleTests(TestCase):
+    def setUp(self):
+        self.owner, self.adm = _owner(), _admin()
+        self.appr = _person("appr@careers360.com", role="Approvers")
+        self.ana = _person("ana@careers360.com", role="Analysts")
+        self.view = _person("view@careers360.com", role="Viewers")
+
+    def test_role_of_and_assignable(self):
+        from . import roles
+        self.assertEqual([roles.role_of(u) for u in (self.owner, self.adm, self.appr, self.ana, self.view)],
+                         ["owner", "admin", "approver", "analyst", "viewer"])
+        self.assertEqual(roles.assignable_roles(self.owner), ["admin", "approver", "analyst", "viewer"])
+        self.assertEqual(roles.assignable_roles(self.adm), ["approver", "analyst", "viewer"])
+        for u in (self.appr, self.ana, self.view):
+            self.assertEqual(roles.assignable_roles(u), [])
+
+    def test_who_can_manage_whom(self):
+        from . import roles
+        cm = roles.can_manage
+        self.assertTrue(all(cm(self.owner, u) for u in (self.adm, self.appr, self.ana, self.view)))
+        self.assertFalse(cm(self.owner, self.owner))
+        self.assertTrue(all(cm(self.adm, u) for u in (self.appr, self.ana, self.view)))
+        self.assertFalse(cm(self.adm, self.owner) or cm(self.adm, _admin("adm2@careers360.com")) or cm(self.adm, self.adm))
+        self.assertFalse(any(cm(self.appr, u) for u in (self.ana, self.view)))
+
+    def test_set_role_checks_the_actor(self):
+        from . import roles
+        with self.assertRaises(roles.RoleError):
+            roles.set_role(self.view, "admin", actor=self.adm)          # Admins can't make Admins
+        with self.assertRaises(roles.RoleError):
+            roles.set_role(self.owner, "viewer", actor=self.adm)        # nobody demotes the Owner
+        with self.assertRaises(roles.RoleError):
+            roles.set_role(self.adm, "viewer", actor=self.adm)          # not yourself
+        roles.set_role(self.view, "approver", actor=self.adm)
+        self.assertEqual(roles.role_of(User.objects.get(pk=self.view.pk)), "approver")
+        roles.set_role(self.view, "admin", actor=self.owner)
+        v = User.objects.get(pk=self.view.pk)
+        self.assertTrue(v.is_staff)
+        self.assertEqual(list(v.groups.values_list("name", flat=True)), ["Admins"])   # exactly one role
+        roles.set_role(v, "viewer", actor=self.owner)
+        self.assertFalse(User.objects.get(pk=v.pk).is_staff)
+
+    def test_admins_can_do_everything_in_the_app(self):
+        adm = User.objects.get(pk=self.adm.pk)
+        for perm in ("run_adhoc", "approve_query", "use_ai", "download_data", "change_query", "delete_query",
+                     "add_dashboard", "view_auditlog", "view_loginevent", "add_user", "change_user"):
+            self.assertTrue(adm.has_perm(f"dash.{perm}") or adm.has_perm(f"auth.{perm}"), perm)
+        self.assertFalse(adm.has_perm("auth.delete_user"))
+
+
+@SSO
+class OwnerTests(TestCase):
+    def test_only_one_owner_in_the_database(self):
+        _owner()
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            _person("second@careers360.com", role="Admins", is_staff=True, is_superuser=True)
+
+    def test_transfer_ownership(self):
+        from . import roles
+        owner, adm, ana = _owner(), _admin(), _person("ana@careers360.com", role="Analysts")
+        with self.assertRaises(roles.RoleError):
+            roles.transfer_ownership(owner, actor=adm)               # only the Owner hands over
+        with self.assertRaises(roles.RoleError):
+            roles.transfer_ownership(ana, actor=owner)               # only to an Admin
+        roles.transfer_ownership(adm, actor=owner)
+        self.assertEqual(roles.current_owner(), User.objects.get(pk=adm.pk))
+        self.assertEqual(roles.role_of(User.objects.get(pk=owner.pk)), "admin")
+        e = AuditLog.objects.get(action="owner.transfer")
+        self.assertEqual(e.changes["owner"], ["owner@careers360.com", "adm@careers360.com"])
+
+    def test_transfer_from_the_admin_panel_with_confirm(self):
+        owner, adm = _owner(), _admin()
+        self.client.force_login(owner)
+        r = self.client.post("/admin/auth/user/", {"action": "transfer_ownership", "_selected_action": [adm.pk]})
+        self.assertContains(r, 'id="confirmTransfer"')
+        self.assertFalse(User.objects.get(pk=adm.pk).is_superuser)  # nothing yet
+        self.client.post("/admin/auth/user/", {"action": "transfer_ownership", "_selected_action": [adm.pk],
+                                               "confirm": "yes"})
+        self.assertTrue(User.objects.get(pk=adm.pk).is_superuser)
+        self.assertFalse(User.objects.get(pk=owner.pk).is_superuser)
+
+    def test_admins_dont_get_the_transfer_action(self):
+        _owner()
+        adm = _admin()
+        self.client.force_login(adm)
+        self.assertNotContains(self.client.get("/admin/auth/user/"), 'value="transfer_ownership"')
+        r = self.client.post("/admin/auth/user/", {"action": "transfer_ownership", "_selected_action": [adm.pk],
+                                                   "confirm": "yes"})
+        self.assertFalse(User.objects.get(pk=adm.pk).is_superuser)
+
+    def test_set_owner_command(self):
+        from io import StringIO
+        from django.core.management import call_command
+        from . import roles
+        old = User.objects.create(username="admin")
+        call_command("sso_set_owner", "me@careers360.com", "--existing", "admin", stdout=StringIO())
+        self.assertEqual(roles.current_owner().email, "me@careers360.com")
+        call_command("sso_set_owner", "new.boss@careers360.in", stdout=StringIO())     # bootstrap a new person
+        self.assertEqual(roles.current_owner().email, "new.boss@careers360.in")
+        self.assertEqual(roles.role_of(User.objects.get(pk=old.pk)), "admin")
+        self.assertEqual(User.objects.filter(is_superuser=True).count(), 1)
+        self.assertTrue(AuditLog.objects.filter(action="owner.transfer", source="command").exists())
+
+
+@SSO
+class RoleAdminPanelTests(TestCase):
+    def setUp(self):
+        self.owner, self.adm = _owner(), _admin()
+
+    def roles_offered(self, as_user, url="/admin/auth/user/add/"):
+        self.client.force_login(as_user)
+        page = self.client.get(url).content.decode()
+        return re.findall(r'<option value="(\w+)"', page.split('name="role"')[1].split("</select>")[0]) \
+            if 'name="role"' in page else []
+
+    def test_role_choices_depend_on_who_is_asking(self):
+        self.assertEqual(self.roles_offered(self.owner), ["admin", "approver", "analyst", "viewer"])
+        self.assertEqual(self.roles_offered(self.adm), ["approver", "analyst", "viewer"])
+
+    def test_admin_cannot_post_the_admin_role(self):
+        self.client.force_login(self.adm)
+        r = self.client.post("/admin/auth/user/add/", {"email": "sneaky@careers360.com", "role": "admin"})
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(User.objects.filter(email="sneaky@careers360.com").exists())
+        r = self.client.post("/admin/auth/user/add/", {"email": "ok@careers360.com", "role": "approver"})
+        self.assertEqual(r.status_code, 302)
+        from . import roles
+        self.assertEqual(roles.role_of(User.objects.get(email="ok@careers360.com")), "approver")
+
+    def test_admin_promotes_and_owner_adds_admins(self):
+        from . import roles
+        ana = _person("ana@careers360.com", role="Analysts")
+        self.client.force_login(self.adm)
+        r = self.client.post(f"/admin/auth/user/{ana.pk}/change/", {
+            "email": ana.email, "first_name": "", "last_name": "", "is_active": "on", "role": "approver",
+            "sso-TOTAL_FORMS": "0", "sso-INITIAL_FORMS": "0", "sso-MIN_NUM_FORMS": "0", "sso-MAX_NUM_FORMS": "1"})
+        self.assertEqual(r.status_code, 302, r.content.decode()[:1500])
+        self.assertEqual(roles.role_of(User.objects.get(pk=ana.pk)), "approver")
+        self.client.force_login(self.owner)
+        r = self.client.post("/admin/auth/user/add/", {"email": "adm2@careers360.in", "role": "admin"})
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(User.objects.get(email="adm2@careers360.in").is_staff)
+
+    def test_own_page_has_no_role_or_active_switch(self):
+        self.client.force_login(self.adm)
+        page = self.client.get(f"/admin/auth/user/{self.adm.pk}/change/").content.decode()
+        self.assertNotIn('name="role"', page)
+        self.assertNotIn('name="is_active"', page)
+        self.assertEqual(self.roles_offered(self.adm, f"/admin/auth/user/{self.adm.pk}/change/"), [])
+
+    def test_owner_page_is_view_only_for_admins(self):
+        self.client.force_login(self.adm)
+        page = self.client.get(f"/admin/auth/user/{self.owner.pk}/change/").content.decode()
+        self.assertNotIn('name="email"', page)
+        self.assertIn("Owner", page)
+
+    def test_groups_page_is_read_only(self):
+        self.client.force_login(self.owner)
+        page = self.client.get("/admin/auth/group/").content.decode()
+        for name in ("Admins", "Approvers", "Analysts", "Viewers"):
+            self.assertIn(name, page)
+        self.assertEqual(self.client.get("/admin/auth/group/add/").status_code, 403)
+        g = Group.objects.get(name="Approvers")
+        self.client.post(f"/admin/auth/group/{g.pk}/change/", {"name": "Hacked", "permissions": []})
+        self.assertEqual(Group.objects.get(pk=g.pk).name, "Approvers")
+
+
+@SSO
+class AuditLogTests(TestCase):
+    def setUp(self):
+        self.owner = _owner()
+        self.client.force_login(self.owner)
+
+    def entries(self, action):
+        return list(AuditLog.objects.filter(action=action))
+
+    def test_people_changes_are_logged_with_actor_and_source(self):
+        from . import roles
+        self.client.post("/admin/auth/user/add/", {"email": "new@careers360.com", "role": "analyst"})
+        u = User.objects.get(email="new@careers360.com")
+        self.assertTrue(self.entries("user.add"))
+        role = self.entries("user.role")[0]
+        self.assertEqual((role.actor_label, role.source, role.changes["role"]),
+                         ("owner@careers360.com", "admin", [None, "Analyst"]))
+        self.client.post("/admin/auth/user/", {"action": "turn_off_access", "_selected_action": [u.pk]})
+        off = self.entries("user.deactivate")[0]
+        self.assertEqual((off.target_label, off.changes["is_active"]), ("new@careers360.com", [True, False]))
+        self.client.post("/admin/auth/user/", {"action": "sign_out_everywhere", "_selected_action": [u.pk]})
+        self.assertTrue(self.entries("user.signout_all"))
+        roles.set_role(User.objects.get(pk=u.pk), "viewer")
+        self.assertEqual(self.entries("user.role")[0].changes["role"], ["Analyst", "Viewer"])
+
+    def test_query_lifecycle_and_approvals_are_logged(self):
+        q = Query.objects.create(name="q1", sql="SELECT 1", owner=self.owner)
+        q.sql = "SELECT 2"
+        q.save()
+        change = self.entries("query.change")[0]
+        self.assertEqual(change.changes["sql"], ["SELECT 1", "SELECT 2"])
+        from .models import QueryReview
+        QueryReview.objects.create(query=q, action="approved", actor=self.owner, note="fine")
+        self.assertTrue(self.entries("approval.approved"))
+        q.delete()
+        d = self.entries("query.delete")[0]
+        self.assertEqual(d.changes["deleted"]["sql"], "SELECT 2")
+        r = QueryReview.objects.get()
+        self.assertIsNone(r.query)
+        self.assertEqual(r.query_name, "q1")                 # approval history survives the delete
+
+    def test_dashboards_and_widgets_are_logged(self):
+        q = Query.objects.create(name="q1", sql="SELECT 1", owner=self.owner)
+        r = self.client.post("/dashboards/new/", {"name": "Board A"})
+        board = Dashboard.objects.get(name="Board A")
+        self.assertEqual(self.entries("dashboard.add")[0].source, "web")
+        self.client.post(f"/dashboards/{board.pk}/widgets/add/", {"query": q.pk, "width": 3})
+        self.assertTrue(self.entries("widget.add"))
+        self.client.post(f"/dashboards/{board.pk}/publish/", {"published": "1"})
+        self.assertTrue(self.entries("dashboard.publish"))
+        self.client.post(f"/dashboards/{board.pk}/delete/")
+        self.assertTrue(self.entries("dashboard.delete") and self.entries("widget.delete"))
+
+    def test_sign_in_links_google_and_is_logged(self):
+        from . import sso
+        p = _person("asha@careers360.com", role="Analysts")
+        sso.match_user(_claims())
+        self.assertTrue(self.entries("user.link_google"))
+        SSOIdentity.objects.filter(user=p).delete()
+        self.assertTrue(self.entries("user.unlink_google"))
+
+
+@SSO
+class LogsAreKeptTests(TestCase):
+    def test_no_log_can_be_changed_or_deleted(self):
+        from .models import DownloadLog, LoginEvent, QueryAnalysis, QueryReview
+        owner = _owner()
+        q = Query.objects.create(name="q", sql="SELECT 1", owner=owner)
+        rows = [QueryRun.objects.create(user=owner, sql="SELECT 1"),
+                QueryAnalysis.objects.create(sql_hash="x", source="builtin"),
+                QueryReview.objects.create(query=q, action="requested", actor=owner),
+                DownloadLog.objects.create(user=owner, sql="SELECT 1", fmt="csv"),
+                LoginEvent.objects.create(method="google", ok=True),
+                AuditLog.objects.get(action="query.add")]
+        for row in rows:
+            with self.assertRaises(LogProtected, msg=type(row).__name__):
+                row.delete()
+            with self.assertRaises(LogProtected, msg=type(row).__name__):
+                type(row).objects.all().delete()
+            with self.assertRaises(LogProtected, msg=type(row).__name__):
+                row.save()
+        from . import sso
+        sso.create_link(owner, 5)
+        with self.assertRaises(LogProtected):
+            LoginLink.objects.all().delete()
+
+    def test_admin_offers_no_delete_even_to_the_owner(self):
+        owner = _owner()
+        self.client.force_login(owner)
+        for model in ("auditlog", "loginevent", "loginlink", "queryrun", "queryanalysis", "queryreview", "downloadlog"):
+            page = self.client.get(f"/admin/dash/{model}/").content.decode()
+            self.assertEqual(self.client.get(f"/admin/dash/{model}/").status_code, 200, model)
+            self.assertNotIn('value="delete_selected"', page, model)
+            self.assertEqual(self.client.get(f"/admin/dash/{model}/add/").status_code, 403, model)
+
+    def test_users_with_history_survive(self):
+        owner = _owner()
+        ana = _person("ana@careers360.com", role="Analysts")
+        QueryRun.objects.create(user=ana, sql="SELECT 1")
+        self.client.force_login(owner)
+        self.assertEqual(self.client.get(f"/admin/auth/user/{ana.pk}/delete/").status_code, 403)
+
+
+class OwnerMigrationTests(TestCase):
+    def test_mixed_old_data_ends_with_one_owner_and_one_role_each(self):
+        import importlib
+        from django.apps import apps as global_apps
+        from django.db import connection
+        mig = importlib.import_module("dash.migrations.0013_owner_admin_audit")
+        with connection.cursor() as c:
+            c.execute("DROP INDEX IF EXISTS sd_one_owner")            # simulate the pre-upgrade database
+        try:
+            first = User.objects.create(username="first", email="first@careers360.com", is_superuser=True,
+                                        is_staff=True)
+            second = User.objects.create(username="second", is_superuser=True, is_staff=True)
+            staff = User.objects.create(username="staffer", is_staff=True)
+            multi = User.objects.create(username="multi")
+            multi.groups.add(Group.objects.get(name="Viewers"), Group.objects.get(name="Approvers"))
+            mig.owner_and_admins(global_apps, None)
+        finally:
+            with connection.cursor() as c:
+                c.execute(mig.ONE_OWNER["sqlite"])
+        from . import roles
+        got = {u.username: roles.role_of(u) for u in User.objects.filter(pk__in=[first.pk, second.pk, staff.pk,
+                                                                                 multi.pk])}
+        self.assertEqual(got, {"first": "owner", "second": "admin", "staffer": "admin", "multi": "approver"})
+        self.assertEqual(User.objects.get(pk=multi.pk).groups.count(), 1)
+        self.assertTrue(AuditLog.objects.filter(source="migration", target_label="second").exists())

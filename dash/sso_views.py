@@ -8,7 +8,7 @@ from django.http import Http404, HttpResponseRedirect
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import sso
+from . import audit, sso
 from .models import LoginEvent
 
 log = logging.getLogger(__name__)
@@ -80,7 +80,8 @@ def google_callback(request):
     if not claims:
         return _fail(request, "bad_token")
     try:
-        user = sso.match_user(claims)
+        with audit.acting(label=f"{claims.get('email', '')} (Google sign-in)", source="web"):
+            user = sso.match_user(claims)       # first sign-in links the Google account: logged
     except sso.Refused as r:
         return _fail(request, r.reason, r.message, email=r.email, hd=r.hd)
     nxt = request.session.pop("sso_next", "/")

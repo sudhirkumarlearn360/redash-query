@@ -1,0 +1,23 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<div id="content-main">
+  {% if problem %}
+    <p class="errornote">{{ problem }}</p>
+    <p><a href="../">← Back to people</a></p>
+  {% else %}
+    <p>Make <b>{{ target|who }}</b> ({{ target.email|default:target.username }}) the <b>Owner</b> of Simple Dash?</p>
+    <ul>
+      <li>There is only one Owner. You will become an <b>Admin</b>.</li>
+      <li>Only the new Owner can add or remove Admins, or hand ownership on again.</li>
+      <li>This is recorded in the audit log.</li>
+    </ul>
+    <form method="post">{% csrf_token %}
+      <input type="hidden" name="action" value="{{ action }}">
+      <input type="hidden" name="_selected_action" value="{{ target.pk }}">
+      <input type="hidden" name="confirm" value="yes">
+      <input type="submit" value="Yes, make them the Owner" id="confirmTransfer">
+      <a href="../" class="button cancel-link">No, go back</a>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

@@ -60,3 +60,5 @@ def reorder(board, ids):
             mine[pk].position = pos
             mine[pk].save(update_fields=["position"])
     board.save(update_fields=["updated"])
+    from . import audit
+    audit.log("dashboard.reorder", board, changes={"order": order})

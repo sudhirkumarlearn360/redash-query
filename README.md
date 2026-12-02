@@ -16,7 +16,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env      # then set SECRET_KEY and the MySQL settings
 .venv/bin/python manage.py migrate
 # add yourself (Google sign-in only; there is no password)
-.venv/bin/python manage.py sso_add_user you@careers360.com --role Approver --superuser
+.venv/bin/python manage.py sso_set_owner you@careers360.com
 ```
 
 ## Config (`.env`)
@@ -32,7 +32,8 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 Everyone signs in with their company Google Workspace account: the app, the admin panel, everything.
 Nobody has a password, and none is stored.
 
-**Set up Google (once):**
+**Set up Google (once):** full step-by-step guide with troubleshooting:
+[docs/GOOGLE_SIGN_IN_SETUP.md](docs/GOOGLE_SIGN_IN_SETUP.md). Short version:
 1. Google Cloud console > APIs & Services > **OAuth consent screen**:
    - **Internal** if all company domains belong to *one* Google Workspace organisation.
    - **External**, then *Publish app*, if they are separate organisations: Internal lets in only one org.
@@ -50,10 +51,11 @@ account's Workspace organisation (`hd`) as one of the listed domains, so persona
 in. At the first sign-in the person's Google account ID is linked; if their address is later given to
 someone else, that new account is refused until an admin checks it.
 
-**Adding people:** Admin > Users > *Add*: their Google email and a role (Viewer, Analyst, Approver).
+**Adding people:** Admin > Users > *Add*: their Google email and a role (Viewer, Analyst, Approver; the Owner
+can also add Admins). See [Roles and approvals](#roles-and-approvals).
 Or on the server: `manage.py sso_add_user a@careers360.com b@careers360.in --role Analyst`.
 Give an old account an email (keeps its queries and history):
-`manage.py sso_add_user you@careers360.com --role Approver --superuser --existing admin`.
+`manage.py sso_set_owner you@careers360.com --existing admin` (makes you the Owner).
 
 **Removing access:** Admin > Users > untick **Active** (or the *Turn off access* action). They're signed out
 on their next click. *Sign out everywhere now* ends all their sessions but keeps access. Users can't be
@@ -120,13 +122,32 @@ health check result for each.
 **🌓 Auto / ☀️ Light / 🌙 Dark** in the nav. Auto follows the OS; the choice is remembered per browser.
 
 ## Roles and approvals
-Add users in **Admin → Users** and put them in one group:
+Everyone has exactly **one role**, set in **Admin → Users → Role**:
 
-| Group | Can do |
-|---|---|
-| Viewers | Open dashboards and saved queries (read-only) and run them |
-| Analysts | Write and run SQL in the editor, save queries, build dashboards, request approval, use AI review |
-| Approvers | Everything Analysts can, plus approve / reject / revoke **other people's** heavy queries |
+| Role | Can do | Who can give it |
+|---|---|---|
+| **Owner** (only one) | Everything, including adding and removing **Admins** and handing over ownership | Transfer only (below) |
+| **Admin** (any number) | Everything in the app: run, approve heavy queries, download, edit any query or dashboard, see every log. Adds and manages Approvers, Analysts and Viewers | Owner |
+| Approver | Everything Analysts can, plus approve / reject / revoke **other people's** heavy queries | Owner, Admins |
+| Analyst | Write and run SQL in the editor, save queries, build dashboards, request approval, use AI review, download | Owner, Admins |
+| Viewer | Open dashboards and saved queries (read-only) and run them | Owner, Admins |
+
+- Nobody changes their own role or turns off their own access. Admins can't touch the Owner or other
+  Admins (their pages are view-only for Admins). The database itself allows only one Owner.
+- **Hand over ownership:** the Owner opens Admin → Users, ticks one **Admin**, and picks
+  *Transfer ownership to this Admin…* → confirm. The old Owner becomes an Admin.
+- **Owner left or locked out:** on the server, `manage.py sso_set_owner new.owner@careers360.com`.
+- The Groups page is read-only: the roles are defined in code (`dash/roles.py`), so nobody can quietly change
+  what a role may do.
+
+**Logs are kept forever.** Nothing can edit or delete them, not even the Owner (no delete in the admin, and
+the models refuse it). Admin → **Audit log** shows who did what and when (from the app, the admin panel or
+a server command): people added, role changes, access on/off, sign-out-everywhere, Google account
+linked/unlinked, ownership transfers, queries created / edited (old and new SQL) / deleted (full copy),
+approvals, and dashboards and widgets added / changed / published / deleted. Other logs: **Login events**
+(sign-ins and refusals), **Query runs**, **Download logs**, **Query reviews** (approval history; kept even
+when the query is deleted), **Query analysis** (AI reviews), **Login links**. People are never deleted
+(turn their access off instead), so history always shows who it was. Each entry is a few hundred bytes.
 
 **Saving needs no approval. Only heavy queries need approval before they run.**
 - Heavy = the health check rates it **Slow** or **Will choke** (`APPROVAL_LEVEL=slow`; set `choke`

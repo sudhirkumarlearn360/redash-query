@@ -101,12 +101,47 @@ class Query(models.Model):
                 self.REJECTED: ("rejected", "Rejected")}.get(self.status, ("needs", "Needs approval"))
 
 
-class QueryReview(models.Model):
+# ---------------------------------------------------------------- logs are kept forever
+class LogProtected(Exception):
+    """Raised on any attempt to change or delete a log row."""
+
+
+class NoDeleteQuerySet(models.QuerySet):
+    def delete(self):
+        raise LogProtected("Logs are kept forever and can't be deleted.")
+
+
+class NoDeleteModel(models.Model):
+    """Rows can't be deleted (one by one or in bulk)."""
+    objects = NoDeleteQuerySet.as_manager()
+
+    class Meta:
+        abstract = True
+
+    def delete(self, *args, **kwargs):
+        raise LogProtected("Logs are kept forever and can't be deleted.")
+
+
+class AppendOnlyModel(NoDeleteModel):
+    """Log rows: written once, never edited or deleted."""
+
+    class Meta:
+        abstract = True
+
+    def save(self, *args, **kwargs):
+        if not self._state.adding:
+            raise LogProtected("Log entries can't be changed once written.")
+        super().save(*args, **kwargs)
+
+
+class QueryReview(AppendOnlyModel):
     """Audit trail of every approval action."""
 
     ACTIONS = [(a, a) for a in ("edited", "requested", "approved", "rejected", "revoked", "reset", "grandfathered")]
 
-    query = models.ForeignKey(Query, on_delete=models.CASCADE, related_name="reviews")
+    # SET_NULL + name snapshot: deleting a query keeps its approval history.
+    query = models.ForeignKey(Query, null=True, blank=True, on_delete=models.SET_NULL, related_name="reviews")
+    query_name = models.CharField(max_length=200, blank=True)
     action = models.CharField(max_length=15, choices=ACTIONS)
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     note = models.TextField(blank=True)
@@ -118,8 +153,13 @@ class QueryReview(models.Model):
     class Meta:
         ordering = ["-created"]
 
+    def save(self, *args, **kwargs):
+        if not self.query_name and self.query_id:
+            self.query_name = self.query.name[:200]
+        super().save(*args, **kwargs)
 
-class QueryAnalysis(models.Model):
+
+class QueryAnalysis(AppendOnlyModel):
     """Cached health check (built-in or AI) for one SQL fingerprint."""
 
     sql_hash = models.CharField(max_length=64, db_index=True)
@@ -136,7 +176,7 @@ class QueryAnalysis(models.Model):
         ordering = ["-created"]
 
 
-class QueryRun(models.Model):
+class QueryRun(AppendOnlyModel):
     """One execution from the editor: who ran what, where, and how it went."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
@@ -213,7 +253,7 @@ class Widget(models.Model):
         return self.y_col or self.query.y_col
 
 
-class DownloadLog(models.Model):
+class DownloadLog(AppendOnlyModel):
     """Every download attempt: who, what, which format, how many rows, and whether it worked."""
 
     user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
@@ -253,10 +293,10 @@ class SSOIdentity(models.Model):
         return f"{self.email} ({self.provider})"
 
 
-class LoginLink(models.Model):
+class LoginLink(NoDeleteModel):
     """One-time emergency sign-in link (manage.py sso_login_link). Only a hash of the token is kept."""
 
-    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     token_hash = models.CharField(max_length=64, unique=True)
     expires_at = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True)
@@ -268,7 +308,7 @@ class LoginLink(models.Model):
         ordering = ["-created"]
 
 
-class LoginEvent(models.Model):
+class LoginEvent(AppendOnlyModel):
     """Audit trail of sign-ins, refusals and sign-outs. Never holds tokens or secrets."""
 
     GOOGLE, LINK, LOGOUT, ADMIN_SIGNOUT, LINK_ISSUED = "google", "link", "logout", "admin_signout", "link_issued"
@@ -287,3 +327,31 @@ class LoginEvent(models.Model):
 
     class Meta:
         ordering = ["-created"]
+
+
+
+class AuditLog(AppendOnlyModel):
+    """Who changed what: people and roles, queries, dashboards, ownership. Kept forever."""
+
+    SOURCES = [("web", "App"), ("admin", "Admin panel"), ("command", "Server command"),
+               ("migration", "Upgrade"), ("system", "System")]
+
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="+")
+    actor_label = models.CharField("by", max_length=254, blank=True)
+    action = models.CharField(max_length=40, db_index=True)
+    target_type = models.CharField(max_length=20, blank=True, db_index=True)
+    target_id = models.CharField(max_length=40, blank=True)
+    target_label = models.CharField("target", max_length=254, blank=True)
+    changes = models.JSONField(default=dict, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    source = models.CharField(max_length=10, choices=SOURCES, default="system")
+
+    class Meta:
+        ordering = ["-created", "-id"]
+        verbose_name = "audit log entry"
+        verbose_name_plural = "audit log"
+
+    def __str__(self):
+        return f"{self.created:%Y-%m-%d %H:%M} {self.actor_label} {self.action} {self.target_label}"

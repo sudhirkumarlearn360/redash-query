@@ -1,19 +1,22 @@
+import json
+
 from django import forms
 from django.contrib import admin, messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group
+from django.template.response import TemplateResponse
+from django.utils.html import format_html
 
-from . import approvals, sso
-from .models import (Dashboard, DownloadLog, LoginEvent, LoginLink, Query, QueryAnalysis, QueryReview, QueryRun,
-                     SSOIdentity, Widget)
-
-ROLES = ["Viewers", "Analysts", "Approvers"]
+from . import approvals, roles, sso
+from .models import (AuditLog, Dashboard, DownloadLog, LoginEvent, LoginLink, Query, QueryAnalysis, QueryReview,
+                     QueryRun, SSOIdentity, Widget)
 
 
 @admin.register(Query)
 class QueryAdmin(admin.ModelAdmin):
     list_display = ["name", "owner", "status", "approved_by", "updated"]
     list_filter = ["status"]
+    search_fields = ["name", "sql", "owner__email"]
     # Approval state changes only through the approval workflow (maker-checker), never by hand.
     readonly_fields = ["status", "approved_hash", "approved_by", "approved_at", "review_note"]
 
@@ -32,26 +35,6 @@ class QueryAdmin(admin.ModelAdmin):
             approvals.on_created(obj, request.user)
 
 
-@admin.register(QueryReview)
-class QueryReviewAdmin(admin.ModelAdmin):
-    list_display = ["created", "query", "action", "actor", "note"]
-
-    def has_add_permission(self, request):
-        return False   # entries are written only by the approval workflow
-
-    def has_change_permission(self, request, obj=None):
-        return False   # audit trail is append-only
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-admin.site.register(QueryRun, list_display=["created", "user", "database", "ok", "rows", "duration_ms"],
-                    search_fields=["user__username", "user__email", "sql"])
-admin.site.register(QueryAnalysis, list_display=["created", "source", "model", "database", "user"],
-                    search_fields=["user__username", "user__email"])
-
-
 class WidgetInline(admin.TabularInline):
     model = Widget
     extra = 0
@@ -66,14 +49,11 @@ class DashboardAdmin(admin.ModelAdmin):
     inlines = [WidgetInline]
 
 
-@admin.register(DownloadLog)
-class DownloadLogAdmin(admin.ModelAdmin):
-    """Audit log: read-only."""
-    list_display = ["created", "user", "fmt", "rows", "bytes", "ok", "query"]
-    list_filter = ["fmt", "ok"]
-    search_fields = ["sql", "user__username", "user__email", "query__name"]
+# ---------------------------------------------------------------- logs: read-only, never deleted
+class _ReadOnly(admin.ModelAdmin):
+    """Logs are kept forever: nobody (not even the Owner) can add, change or delete them here."""
 
-    def has_add_permission(self, request):
+    def has_add_permission(self, request, obj=None):
         return False
 
     def has_change_permission(self, request, obj=None):
@@ -83,41 +63,149 @@ class DownloadLogAdmin(admin.ModelAdmin):
         return False
 
 
+@admin.register(AuditLog)
+class AuditLogAdmin(_ReadOnly):
+    list_display = ["created", "actor_label", "action", "target_type", "target_label", "summary", "source", "ip"]
+    list_filter = ["action", "target_type", "source"]
+    search_fields = ["actor_label", "target_label", "action", "target_id"]
+    date_hierarchy = "created"
+    readonly_fields = ["created", "actor_label", "actor", "action", "target_type", "target_id", "target_label",
+                       "changes_pretty", "source", "ip"]
+    fields = readonly_fields
+
+    @admin.display(description="Changes")
+    def summary(self, obj):
+        text = json.dumps(obj.changes, ensure_ascii=False)
+        return text if len(text) <= 120 else text[:117] + "…"
+
+    @admin.display(description="Changes")
+    def changes_pretty(self, obj):
+        return format_html("<pre style='white-space:pre-wrap;margin:0'>{}</pre>",
+                           json.dumps(obj.changes, indent=2, ensure_ascii=False))
+
+
+@admin.register(QueryReview)
+class QueryReviewAdmin(_ReadOnly):
+    list_display = ["created", "query_title", "action", "actor", "note"]
+    list_filter = ["action"]
+    search_fields = ["query_name", "note", "actor__email"]
+
+    @admin.display(description="Query")
+    def query_title(self, obj):
+        return obj.query or f"{obj.query_name} (deleted)"
+
+
+@admin.register(QueryRun)
+class QueryRunAdmin(_ReadOnly):
+    list_display = ["created", "user", "database", "ok", "rows", "duration_ms", "override"]
+    list_filter = ["ok", "override"]
+    search_fields = ["user__username", "user__email", "sql"]
+
+
+@admin.register(QueryAnalysis)
+class QueryAnalysisAdmin(_ReadOnly):
+    list_display = ["created", "source", "model", "database", "user"]
+    search_fields = ["user__username", "user__email"]
+
+
+@admin.register(DownloadLog)
+class DownloadLogAdmin(_ReadOnly):
+    list_display = ["created", "user", "fmt", "rows", "bytes", "ok", "query"]
+    list_filter = ["fmt", "ok"]
+    search_fields = ["sql", "user__username", "user__email", "query__name"]
+
+
+@admin.register(LoginEvent)
+class LoginEventAdmin(_ReadOnly):
+    list_display = ["created", "method", "ok", "reason", "email", "user", "hd", "ip"]
+    list_filter = ["method", "ok", "reason"]
+    search_fields = ["email", "user__email", "user__username", "ip"]
+
+
+@admin.register(LoginLink)
+class LoginLinkAdmin(_ReadOnly):
+    list_display = ["created", "user", "created_by", "expires_at", "used_at", "used_ip"]
+    exclude = ["token_hash"]
+
+
+# ---------------------------------------------------------------- roles (Groups): defined in code
+admin.site.unregister(Group)
+
+
+@admin.register(Group)
+class RoleGroupAdmin(_ReadOnly):
+    """The four roles are fixed in code (dash/roles.py). Change people's roles under Users."""
+    list_display = ["name", "what_they_can_do", "members"]
+    fields = ["name", "what_they_can_do", "members"]
+    readonly_fields = fields
+
+    def get_queryset(self, request):
+        return super().get_queryset(request).filter(name__in=roles.GROUPS.values())
+
+    @admin.display(description="What they can do")
+    def what_they_can_do(self, obj):
+        role = roles.GROUP_ROLE.get(obj.name)
+        text = roles.DESCRIPTIONS.get(role, "")
+        return text + (" The Owner is in this group too." if role == roles.ADMIN else "")
+
+    @admin.display(description="People")
+    def members(self, obj):
+        return obj.user_set.filter(is_active=True).count()
+
+
 # ---------------------------------------------------------------- people (Google sign-in only)
 User = get_user_model()
 admin.site.unregister(User)
 
 
-class _EmailMixin:
-    def clean_email(self):
-        return sso.validate_email_for(self.cleaned_data.get("email"), self.instance)
+class _PersonForm(forms.ModelForm):
+    """Base: the Role choices depend on who is editing (set by PersonAdmin.get_form)."""
+    role = forms.ChoiceField(required=False)
+    allowed_roles = []          # filled per request
+    role_editable = True
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if not self.role_editable:
+            self.fields.pop("role", None)
+            return
+        current = roles.role_of(self.instance) if self.instance.pk else None
+        self.fields["role"].choices = [("", "— choose —")] + [(r, roles.LABELS[r]) for r in self.allowed_roles]
+        self.fields["role"].required = True
+        self.fields["role"].initial = current
+        self.fields["role"].help_text = " ".join(f"{roles.LABELS[r]}: {roles.DESCRIPTIONS[r]}"
+                                                 for r in self.allowed_roles)
+
+    def clean_role(self):
+        role = self.cleaned_data.get("role")
+        if self.role_editable and role not in self.allowed_roles:       # never trust the posted value
+            raise forms.ValidationError("You can't give this role.")
+        return role
 
 
-class AddPersonForm(_EmailMixin, forms.ModelForm):
+class AddPersonForm(_PersonForm):
     """Adding someone = their Google Workspace email + a role. No password exists."""
-    role = forms.ModelChoiceField(queryset=Group.objects.filter(name__in=ROLES).order_by("name"),
-                                  help_text="Viewers: open dashboards and saved queries. Analysts: write and run "
-                                            "SQL, build dashboards. Approvers: Analysts + approve heavy queries.")
 
     class Meta:
         model = User
-        fields = ["email", "first_name", "last_name", "is_staff", "is_superuser"]
+        fields = ["email", "first_name", "last_name"]
         help_texts = {"email": "Their company Google account. They sign in with Google; there is no password.",
-                      "first_name": "Optional: filled in from Google at their first sign-in.",
-                      "is_staff": "Can open this admin panel."}
+                      "first_name": "Optional: filled in from Google at their first sign-in."}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["email"].required = True
 
+    def clean_email(self):
+        return sso.validate_email_for(self.cleaned_data.get("email"), self.instance)
 
-class ChangePersonForm(_EmailMixin, forms.ModelForm):
+
+class ChangePersonForm(_PersonForm):
     class Meta:
         model = User
-        fields = ["email", "first_name", "last_name", "is_active", "is_staff", "is_superuser",
-                  "groups", "user_permissions"]
+        fields = ["email", "first_name", "last_name", "is_active"]
         help_texts = {"is_active": "Untick to turn their access off at once (they are signed out on their "
-                                   "next click). Prefer this to deleting.",
+                                   "next click). People are never deleted.",
                       "email": "Changing it unlinks their Google account; they link again at the next sign-in."}
 
     def clean_email(self):
@@ -154,54 +242,73 @@ class LinkedFilter(admin.SimpleListFilter):
         return queryset
 
 
+class RoleFilter(admin.SimpleListFilter):
+    title = "role"
+    parameter_name = "role"
+
+    def lookups(self, request, model_admin):
+        return [(r, roles.LABELS[r]) for r in roles.ORDER] + [("none", "No role")]
+
+    def queryset(self, request, queryset):
+        v = self.value()
+        if v == roles.OWNER:
+            return queryset.filter(is_superuser=True)
+        if v in roles.GROUPS:
+            higher = [roles.GROUPS[r] for r in roles.ORDER[1:roles.ORDER.index(v)]]
+            return (queryset.filter(is_superuser=False, groups__name=roles.GROUPS[v])
+                    .exclude(groups__name__in=higher).distinct())
+        if v == "none":
+            return queryset.filter(is_superuser=False).exclude(groups__name__in=roles.GROUPS.values())
+        return queryset
+
+
 @admin.register(User)
 class PersonAdmin(admin.ModelAdmin):
-    list_display = ["name", "email", "roles", "is_active", "is_staff", "is_superuser", "google_linked", "last_login"]
-    list_filter = ["groups", "is_active", "is_staff", LinkedFilter]
+    list_display = ["name", "email", "role_badge", "is_active", "google_linked", "last_login"]
+    list_filter = [RoleFilter, "is_active", LinkedFilter]
     search_fields = ["email", "first_name", "last_name", "username"]
-    ordering = ["email", "username"]
-    filter_horizontal = ["groups", "user_permissions"]
-    actions = ["deactivate", "sign_out_everywhere"]
+    ordering = ["-is_superuser", "-is_staff", "email", "username"]
+    actions = ["turn_off_access", "turn_on_access", "sign_out_everywhere", "transfer_ownership"]
 
     def get_queryset(self, request):
         return super().get_queryset(request).select_related("sso").prefetch_related("groups")
 
+    # -- who may do what (rules live in dash/roles.py) --
+    def has_add_permission(self, request):
+        return bool(roles.assignable_roles(request.user)) and super().has_add_permission(request)
+
+    def has_change_permission(self, request, obj=None):
+        if obj is not None and obj.pk != request.user.pk and not roles.can_manage(request.user, obj):
+            return False            # e.g. an Admin looking at the Owner or another Admin: view only
+        return super().has_change_permission(request, obj) or (obj is not None and obj.pk == request.user.pk
+                                                               and request.user.is_staff)
+
+    def has_delete_permission(self, request, obj=None):
+        return False   # queries, dashboards and logs would lose their owner: turn access off instead
+
+    def _role_editable(self, request, obj):
+        return obj is None or roles.can_manage(request.user, obj)
+
     def get_form(self, request, obj=None, **kwargs):
         kwargs["form"] = AddPersonForm if obj is None else ChangePersonForm
-        return super().get_form(request, obj, **kwargs)
+        form = super().get_form(request, obj, **kwargs)
+        return type(form.__name__, (form,), {"allowed_roles": roles.assignable_roles(request.user),
+                                             "role_editable": self._role_editable(request, obj)})
 
     def get_fieldsets(self, request, obj=None):
         if obj is None:
-            return [(None, {"fields": ["email", "role", "first_name", "last_name", "is_staff", "is_superuser"]})]
-        return [(None, {"fields": ["email", "first_name", "last_name", "username", "is_active"]}),
-                ("Access", {"fields": ["groups", "is_staff", "is_superuser", "user_permissions"]}),
+            return [(None, {"fields": ["email", "role", "first_name", "last_name"]})]
+        editable = self._role_editable(request, obj)
+        main = ["email", "first_name", "last_name", "username"]
+        access = ["role", "is_active"] if editable else ["role_label", "active_label"]
+        return [(None, {"fields": main}), ("Access", {"fields": access}),
                 ("Dates", {"fields": ["last_login", "date_joined"]})]
 
     def get_readonly_fields(self, request, obj=None):
-        ro = ["username", "last_login", "date_joined"] if obj else []
-        if not request.user.is_superuser:      # only superusers hand out superuser / direct permissions
-            ro += ["is_superuser", "user_permissions"]
-        return ro
+        return ["username", "role_label", "active_label", "last_login", "date_joined"] if obj else []
 
     def get_inlines(self, request, obj):
         return [SSOIdentityInline] if obj else []
-
-    def has_delete_permission(self, request, obj=None):
-        return False   # queries, dashboards and audit rows would lose their owner: deactivate instead
-
-    def has_change_permission(self, request, obj=None):
-        # Only superusers may edit admin accounts (staff / superuser). Otherwise a staff member could
-        # change an admin's email to an address they control and sign in as that admin.
-        if obj is not None and (obj.is_superuser or obj.is_staff) and not request.user.is_superuser:
-            return False
-        return super().has_change_permission(request, obj)
-
-    def _targets(self, request, queryset):
-        """People this admin may act on: never themselves; only superusers act on admin accounts."""
-        qs = queryset.exclude(pk=request.user.pk)
-        if not request.user.is_superuser:
-            qs = qs.filter(is_superuser=False, is_staff=False)
-        return qs
 
     def save_model(self, request, obj, form, change):
         if not change:
@@ -215,60 +322,92 @@ class PersonAdmin(admin.ModelAdmin):
 
     def save_related(self, request, form, formsets, change):
         super().save_related(request, form, formsets, change)
-        if not change:
-            form.instance.groups.add(form.cleaned_data["role"])
+        role = form.cleaned_data.get("role")
+        if role and role != roles.role_of(form.instance):
+            try:
+                roles.set_role(form.instance, role, actor=request.user)     # checks again, logs the change
+            except roles.RoleError as e:
+                messages.error(request, str(e))
 
+    # -- list columns --
     @admin.display(description="Name")
     def name(self, obj):
         return obj.get_full_name() or "—"
 
+    @admin.display(description="Role", ordering="-is_superuser")
+    def role_badge(self, obj):
+        role = roles.role_of(obj)
+        return format_html("<b>★ Owner</b>") if role == roles.OWNER else roles.label(role)
+
     @admin.display(description="Role")
-    def roles(self, obj):
-        return ", ".join(g.name for g in obj.groups.all()) or ("Superuser" if obj.is_superuser else "—")
+    def role_label(self, obj):
+        return roles.label(roles.role_of(obj))
+
+    @admin.display(description="Active", boolean=True)
+    def active_label(self, obj):
+        return obj.is_active
 
     @admin.display(description="Google linked", boolean=True)
     def google_linked(self, obj):
         return hasattr(obj, "sso")
 
-    def _skipped_note(self, queryset, done):
-        skipped = queryset.count() - done
-        return f" Skipped {skipped} (yourself, or admin accounts only a superuser can change)." if skipped else ""
+    # -- actions --
+    def _split(self, request, queryset):
+        allowed = [u for u in queryset if roles.can_manage(request.user, u)]
+        return allowed, queryset.count() - len(allowed)
 
-    @admin.action(description="Turn off access (deactivate)", permissions=["change"])
-    def deactivate(self, request, queryset):
-        n = self._targets(request, queryset).update(is_active=False)
-        self.message_user(request, f"Turned off access for {n} account(s). They are signed out on their next "
-                                   f"click.{self._skipped_note(queryset, n)}")
+    def _done(self, request, text, skipped):
+        if skipped:
+            text += f" Skipped {skipped}: yourself, the Owner, or people your role can't manage."
+        self.message_user(request, text, messages.SUCCESS if not skipped else messages.WARNING)
+
+    @admin.action(description="Turn off access", permissions=["change"])
+    def turn_off_access(self, request, queryset):
+        people, skipped = self._split(request, queryset)
+        for u in people:
+            if u.is_active:
+                u.is_active = False
+                u.save(update_fields=["is_active"])                 # logged as user.deactivate
+        self._done(request, f"Turned off access for {len(people)} account(s). They are signed out on their "
+                            "next click.", skipped)
+
+    @admin.action(description="Turn on access", permissions=["change"])
+    def turn_on_access(self, request, queryset):
+        people, skipped = self._split(request, queryset)
+        for u in people:
+            if not u.is_active:
+                u.is_active = True
+                u.save(update_fields=["is_active"])
+        self._done(request, f"Turned on access for {len(people)} account(s).", skipped)
 
     @admin.action(description="Sign out everywhere now", permissions=["change"])
     def sign_out_everywhere(self, request, queryset):
-        targets = list(self._targets(request, queryset))
-        for user in targets:
-            sso.sign_out_everywhere(user)
-            sso.record(request, LoginEvent.ADMIN_SIGNOUT, True, f"by:{request.user.pk}", user=user)
-        self.message_user(request, f"Signed out {len(targets)} account(s) on every device."
-                                   f"{self._skipped_note(queryset, len(targets))}")
+        people, skipped = self._split(request, queryset)
+        for u in people:
+            sso.sign_out_everywhere(u)                               # logged as user.signout_all
+            sso.record(request, LoginEvent.ADMIN_SIGNOUT, True, f"by:{request.user.pk}", user=u)
+        self._done(request, f"Signed out {len(people)} account(s) on every device.", skipped)
 
+    @admin.action(description="Transfer ownership to this Admin…", permissions=["transfer"])
+    def transfer_ownership(self, request, queryset):
+        if queryset.count() != 1:
+            self.message_user(request, "Select exactly one Admin to become the new Owner.", messages.ERROR)
+            return None
+        target = queryset.first()
+        if request.POST.get("confirm") == "yes":
+            try:
+                roles.transfer_ownership(target, actor=request.user)
+            except roles.RoleError as e:
+                self.message_user(request, str(e), messages.ERROR)
+                return None
+            self.message_user(request, f"{target.email or target.username} is now the Owner. You are an Admin.")
+            return None
+        problem = None
+        if roles.role_of(target) != roles.ADMIN or not target.is_active:
+            problem = "Ownership can only go to an active Admin. Make them an Admin first."
+        return TemplateResponse(request, "admin/dash/transfer_ownership.html", {
+            **self.admin_site.each_context(request), "title": "Transfer ownership", "target": target,
+            "problem": problem, "opts": self.model._meta, "action": "transfer_ownership"})
 
-class _ReadOnly(admin.ModelAdmin):
-    def has_add_permission(self, request):
-        return False
-
-    def has_change_permission(self, request, obj=None):
-        return False
-
-    def has_delete_permission(self, request, obj=None):
-        return False
-
-
-@admin.register(LoginEvent)
-class LoginEventAdmin(_ReadOnly):
-    list_display = ["created", "method", "ok", "reason", "email", "user", "hd", "ip"]
-    list_filter = ["method", "ok", "reason"]
-    search_fields = ["email", "user__email", "user__username", "ip"]
-
-
-@admin.register(LoginLink)
-class LoginLinkAdmin(_ReadOnly):
-    list_display = ["created", "user", "created_by", "expires_at", "used_at", "used_ip"]
-    exclude = ["token_hash"]
+    def has_transfer_permission(self, request):
+        return roles.role_of(request.user) == roles.OWNER

@@ -23,6 +23,7 @@ from django.http import JsonResponse
 from django.utils import timezone
 from django.utils.http import url_has_allowed_host_and_scheme
 
+from . import audit
 from .models import LoginEvent, LoginLink, SSOIdentity
 
 BACKEND = "dash.sso.SSOBackend"
@@ -196,6 +197,7 @@ def sign_out_everywhere(user):
     """Ends all of the user's sessions: Django ties each session to the (unusable) password hash."""
     user.set_unusable_password()
     user.save(update_fields=["password"])
+    audit.log("user.signout_all", user)
 
 
 # ---------------------------------------------------------------- backend
