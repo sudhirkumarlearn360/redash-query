@@ -1,0 +1,17 @@
+<div class="tabs">
+  {% for key, label in scopes %}
+    <a href="?scope={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if status %}&status={{ status }}{% endif %}" class="{% if scope == key %}on{% endif %}">{{ label }}</a>
+  {% endfor %}
+  {% if show_status %}
+    <span class="muted" style="margin-left:8px">Status:</span>
+    {% for key, label in status_opts %}
+      <a href="?scope={{ scope }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if key %}&status={{ key }}{% endif %}" class="{% if status == key %}on{% endif %}">{{ label }}</a>
+    {% endfor %}
+  {% endif %}
+  <form method="get">
+    <input type="hidden" name="scope" value="{{ scope }}">
+    {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
+    <input name="q" value="{{ search }}" placeholder="{{ placeholder }}">
+    <button>Search</button>
+  </form>
+</div>

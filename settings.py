@@ -1,0 +1,69 @@
+import os
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent
+
+
+def _load_env(path):
+    """Load KEY=VALUE lines from .env into os.environ (real env vars win)."""
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+
+
+_load_env(BASE_DIR / ".env")
+env = os.environ.get
+
+SECRET_KEY = env("SECRET_KEY") or "dev-only-change-me"
+DEBUG = env("DEBUG", "1") == "1"
+ALLOWED_HOSTS = [h.strip() for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+ROOT_URLCONF = "urls"
+INSTALLED_APPS = [
+    "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
+    "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles", "dash",
+]
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+]
+TEMPLATES = [{
+    "BACKEND": "django.template.backends.django.DjangoTemplates",
+    "APP_DIRS": True,
+    "OPTIONS": {"context_processors": [
+        "django.template.context_processors.request",
+        "django.contrib.auth.context_processors.auth",
+        "django.contrib.messages.context_processors.messages",
+    ]},
+}]
+# App's own data (saved queries, history) lives in SQLite; queries run against MySQL below.
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / env("APP_DB_FILE", "app.sqlite3")}}
+# File cache: shared by all server processes, no extra service needed.
+CACHES = {"default": {"BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+                      "LOCATION": BASE_DIR / ".cache"}}
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+STATIC_URL = "static/"
+LOGIN_URL = "/admin/login/"
+USE_TZ = True
+TIME_ZONE = env("TIME_ZONE", "Asia/Kolkata")
+
+# Target MySQL to query. Use a read-only user outside local testing.
+TARGET_DB = {
+    "host": env("MYSQL_HOST", "127.0.0.1"),
+    "port": int(env("MYSQL_PORT", "3306")),
+    "user": env("MYSQL_USER", "root"),
+    "password": env("MYSQL_PASSWORD", ""),
+    "database": env("MYSQL_DB") or None,
+}
+MAX_ROWS = int(env("MAX_ROWS", "1000"))
+QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
+SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))
+RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))

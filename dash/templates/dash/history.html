@@ -1,0 +1,33 @@
+{% extends "dash/base.html" %}
+{% block title %}History{% endblock %}
+{% block content %}
+<h2 style="margin:0 0 12px">Query history</h2>
+{% include "dash/_tabs.html" with placeholder="Search SQL…" show_status=True status_opts=status_opts %}
+<div class="card">
+  <table class="list">
+    <thead><tr><th>When</th><th>User</th><th>Database</th><th>SQL</th><th>Result</th><th>Time</th><th></th></tr></thead>
+    <tbody>
+    {% for r in page %}
+      <tr>
+        <td class="nw" title="{{ r.created }}">{{ r.created|timesince }} ago</td>
+        <td class="nw">{% if r.user == request.user %}<b>me</b>{% else %}{{ r.user.username|default:"—" }}{% endif %}</td>
+        <td class="nw">{{ r.database|default:"—" }}</td>
+        <td>
+          {% if r.query %}<a href="{% url 'edit' r.query.pk %}" class="muted">{{ r.query.name }}</a>{% endif %}
+          <div class="sql" title="Click to expand">{{ r.sql }}</div>
+        </td>
+        <td class="nw">{% if r.ok %}<span class="ok">✓ {{ r.rows }} rows</span>{% else %}<span class="bad" title="{{ r.error }}">✗ {{ r.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw">{{ r.duration_ms }} ms</td>
+        <td class="nw"><a href="{% url 'new' %}?sql={{ r.sql|urlencode }}&db={{ r.database|urlencode }}">Open in editor</a></td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="7" class="muted">No runs yet. Queries you run in the editor show up here.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% include "dash/_pager.html" %}
+</div>
+{% endblock %}
+{% block js %}
+<script>document.querySelectorAll(".sql").forEach(el => el.onclick = () => el.classList.toggle("open"));</script>
+{% endblock %}

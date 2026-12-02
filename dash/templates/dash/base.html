@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}Simple Dash{% endblock %}</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
+{% block head %}{% endblock %}
+<style>
+:root{--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--muted:#6b6b66;--border:#e2e1dc;--accent:#2f6fde;--bad:#b42318}
+@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1c;--text:#ececea;--muted:#a3a39d;--border:#33332f;--accent:#7aa7ff;--bad:#ff8f80}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif}
+nav{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--border);background:var(--card)}
+nav b{margin-right:auto}a{color:var(--accent);text-decoration:none}
+main{padding:20px;max-width:1400px;margin:auto}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:16px}
+@media(max-width:480px){.grid{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;min-width:0}
+.card h3{margin:0 0 8px;font-size:15px;display:flex;justify-content:space-between;gap:8px}
+.out{max-height:360px;overflow:auto}
+table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{padding:5px 8px;border-bottom:1px solid var(--border);text-align:left;white-space:nowrap}
+th{position:sticky;top:0;background:var(--card)}
+.num{font-size:42px;font-weight:700;padding:20px 0;text-align:center}
+.err{color:var(--bad);white-space:pre-wrap}.muted{color:var(--muted);font-size:12px}
+textarea,input,select{width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
+textarea{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+button{padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}
+button.ghost{background:transparent;color:var(--bad);border:1px solid var(--border)}
+.row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}@media(max-width:700px){.row{grid-template-columns:1fr 1fr}}
+label{font-size:12px;color:var(--muted)}
+.tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+.tabs a{padding:5px 12px;border:1px solid var(--border);border-radius:999px;color:var(--text);font-size:13px}
+.tabs a.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.tabs form{margin-left:auto;display:flex;gap:6px}.tabs input{width:220px}
+.list td{white-space:normal;vertical-align:top}.list td.nw{white-space:nowrap}
+.sql{font-family:ui-monospace,Menlo,monospace;font-size:12px;max-width:560px;max-height:3.6em;overflow:hidden;cursor:pointer}
+.sql.open{max-height:none;white-space:pre-wrap}
+.ok{color:#1f7a45;font-weight:600}.bad{color:var(--bad);font-weight:600}
+.pager{display:flex;gap:12px;margin-top:12px;align-items:center}.errorlist{color:var(--bad);margin:4px 0;padding-left:16px}
+</style>
+</head>
+<body>
+<nav><b>Simple Dash</b><a href="{% url 'dashboard' %}">Dashboard</a><a href="{% url 'queries' %}">Queries</a><a href="{% url 'history' %}">History</a><a href="{% url 'new' %}">+ New query</a><a href="/admin/">Admin</a><span class="muted">{{ request.user.username }}</span></nav>
+<main>{% block content %}{% endblock %}</main>
+<script>
+const CSRF = "{{ csrf_token }}";
+function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+function render(el, data, chart, x, y){
+  el.innerHTML = "";
+  if (data.error){ el.innerHTML = '<div class="err">'+esc(data.error)+'</div>'; return; }
+  const cols = data.columns, xi = Math.max(cols.indexOf(x),0), yi = cols.indexOf(y) >= 0 ? cols.indexOf(y) : (cols.length > 1 ? 1 : 0);
+  if (chart === "number"){ el.innerHTML = '<div class="num">'+esc(data.rows[0] ? data.rows[0][yi] : "—")+'</div>'; }
+  else if (chart === "table" || !data.rows.length){
+    let h = '<table><thead><tr>'+cols.map(c=>'<th>'+esc(c)+'</th>').join('')+'</tr></thead><tbody>';
+    h += data.rows.map(r=>'<tr>'+r.map(v=>'<td>'+esc(v)+'</td>').join('')+'</tr>').join('');
+    el.innerHTML = h + '</tbody></table>';
+  } else {
+    const c = document.createElement("canvas"); el.appendChild(c);
+    new Chart(c, {type: chart, data: {labels: data.rows.map(r=>r[xi]),
+      datasets: [{label: cols[yi], data: data.rows.map(r=>r[yi])}]},
+      options: {responsive: true, plugins: {legend: {display: chart === "pie"}}}});
+  }
+  if (data.truncated) el.insertAdjacentHTML("beforeend", '<div class="muted">Showing first rows only (row limit reached).</div>');
+}
+</script>
+{% block js %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,6 @@
+.env
+.venv/
+.cache/
+app.sqlite3
+__pycache__/
+*.pyc

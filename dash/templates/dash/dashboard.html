@@ -1,0 +1,33 @@
+{% extends "dash/base.html" %}
+{% block content %}
+{% if not queries %}<p>No queries on the dashboard yet. <a href="{% url 'new' %}">Create one</a>.</p>{% endif %}
+<div class="grid">
+{% for q in queries %}
+  <div class="card">
+    <h3><span>{{ q.name }}</span>
+      <span class="muted"><span class="age"></span> · <a href="#" class="refresh" title="Run again now">↻</a> · <a href="{% url 'edit' q.pk %}">edit</a></span></h3>
+    <div class="out" data-url="{% url 'run_saved' q.pk %}" data-chart="{{ q.chart }}" data-x="{{ q.x_col }}" data-y="{{ q.y_col }}"><span class="muted">Loading…</span></div>
+  </div>
+{% endfor %}
+</div>
+{% endblock %}
+{% block js %}
+<script>
+function ago(iso) {
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+}
+function load(card, refresh) {
+  const el = card.querySelector(".out"), age = card.querySelector(".age");
+  age.textContent = "loading…";
+  fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json()).then(d => {
+    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y);
+    age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
+  }).catch(e => render(el, {error: String(e)}));
+}
+document.querySelectorAll(".card").forEach(card => {
+  load(card, false);
+  card.querySelector(".refresh").onclick = e => { e.preventDefault(); load(card, true); };
+});
+</script>
+{% endblock %}

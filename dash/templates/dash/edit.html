@@ -1,0 +1,210 @@
+{% extends "dash/base.html" %}
+{% load static %}
+{% block head %}
+<script src="{% static 'dash/complete.js' %}"></script>
+{% with cm="https://cdnjs.cloudflare.com/ajax/libs/codemirror/5.65.16/" %}
+<link rel="stylesheet" href="{{ cm }}codemirror.min.css" integrity="sha384-zaeBlB/vwYsDRSlFajnDd7OydJ0cWk+c2OWybl3eSUf6hW2EbhlCsQPqKr3gkznT" crossorigin="anonymous">
+<link rel="stylesheet" href="{{ cm }}addon/hint/show-hint.min.css" integrity="sha384-TU/qRI67N04B589luYdn1ZMRIGgJic3GB1WsvLJTRh92VO26vpxI4dCKiDtsR4fw" crossorigin="anonymous">
+<script src="{{ cm }}codemirror.min.js" integrity="sha384-ZYmwuq4n2gOcNxMSiJ6jyTj+BbIrilr7p6dlq6q5nmSWKmsH9UU4K1qqjycMkfmR" crossorigin="anonymous"></script>
+<script src="{{ cm }}mode/sql/sql.min.js" integrity="sha384-HxXmA1hLc56V6Ja4yfcCwAprmbnS4tuvKYS0qKG3t6oxOFMflcnYq5fOnt6wVCda" crossorigin="anonymous"></script>
+<script src="{{ cm }}addon/hint/show-hint.min.js" integrity="sha384-qCnKPgNYgVO8RO19jShRRAfU75+KVnN1cQy+8CPX/TTwJsUEJ/EpnwKx2UOyLx8c" crossorigin="anonymous"></script>
+<script src="{{ cm }}addon/hint/sql-hint.min.js" integrity="sha384-x2NdW32on8wdeZesJC5KUk9Mb4RWo/H9mPCdwE2LyOlUOnU82Moona+nYiLbyRdO" crossorigin="anonymous"></script>
+{% endwith %}
+<style>
+.layout{display:grid;grid-template-columns:270px 1fr;gap:16px;align-items:start}
+@media(max-width:800px){.layout{grid-template-columns:1fr}}
+.side{position:sticky;top:12px;max-height:calc(100vh - 90px);display:flex;flex-direction:column;gap:8px}
+.tables{overflow:auto;flex:1;font-size:13px}
+.tbl{display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:5px;cursor:pointer}
+.tbl:hover{background:var(--bg)}
+.tbl .caret{width:14px;color:var(--muted);flex:none}
+.tbl .nm{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tbl .pv{font-size:11px;color:var(--accent);visibility:hidden}.tbl:hover .pv{visibility:visible}
+.cols{margin:0 0 4px 22px;font-size:12px}
+.cols div{padding:1px 4px;color:var(--muted);cursor:pointer;border-radius:4px}.cols div:hover{color:var(--text);background:var(--bg)}
+.CodeMirror{height:260px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--bg);color:var(--text)}
+.CodeMirror-gutters{background:var(--card);border-color:var(--border)}
+.CodeMirror-cursor{border-color:var(--text)}
+.CodeMirror-hint.hint-col{color:#1f7a45;font-weight:600}
+.CodeMirror-hint.hint-tbl{color:#2f6fde;font-weight:600}
+.CodeMirror-hint.hint-kw{color:#6b6b66}
+.CodeMirror-hint.hint-fn{color:#8a5cd6}
+.CodeMirror-hints{font-size:12.5px;max-height:16em}
+.hint{font-size:11.5px;color:var(--muted);margin-top:4px}
+kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11px}
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="layout">
+  <aside class="card side">
+    <label>Database</label>
+    <select id="db"><option value="">— choose —</option></select>
+    <input id="filter" placeholder="Filter tables…">
+    <div class="tables" id="tables"><span class="muted">Pick a database.</span></div>
+    <div class="hint">Click a table to see columns. Click a name to insert it. <b>preview</b> runs <code>SELECT * … LIMIT 50</code>.</div>
+  </aside>
+
+  <div>
+    <form method="post" class="card" id="qform">
+      {% csrf_token %}
+      <h3><span>{% if obj %}Edit: {{ obj.name }}{% else %}New query{% endif %}</span></h3>
+      {{ form.non_field_errors }}{{ form.database }}
+      <label>Name</label>{{ form.name.errors }}{{ form.name }}
+      <p></p>
+      <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
+      <div class="hint">Autocomplete: just type, or press <kbd>Ctrl</kbd>+<kbd>Space</kbd>. Use <kbd>table.</kbd> for its columns. Run: <kbd>⌘</kbd>/<kbd>Ctrl</kbd>+<kbd>Enter</kbd>.</div>
+      <p></p>
+      <div class="row">
+        <div><label>Chart</label>{{ form.chart }}</div>
+        <div><label>X / label column</label>{{ form.x_col }}</div>
+        <div><label>Y / value column</label>{{ form.y_col }}</div>
+        <div><label>Position</label>{{ form.position }}</div>
+      </div>
+      <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
+      <button type="button" id="run">▶ Run</button> <button type="submit">Save</button>
+    </form>
+    {% if obj %}
+    <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?')" style="margin-top:8px">
+      {% csrf_token %}<button class="ghost">Delete</button>
+    </form>
+    {% endif %}
+    <div class="card" style="margin-top:16px"><h3><span>Result</span><span class="muted" id="meta"></span></h3><div class="out" id="out"><span class="muted">Press Run to preview.</span></div></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block js %}
+<script>
+const $ = id => document.getElementById(id);
+const dbSel = $("db"), dbField = $("id_database"), tablesEl = $("tables");
+let schema = {};
+
+const cm = CodeMirror.fromTextArea($("id_sql"), {
+  mode: "text/x-mysql", lineNumbers: true, indentWithTabs: false, smartIndent: true,
+  extraKeys: {"Ctrl-Space": "autocomplete", "Cmd-Enter": run, "Ctrl-Enter": run},
+  hintOptions: {completeSingle: false},
+});
+
+// Open suggestions like an IDE: while typing a name, after a dot,
+// or after a space that follows FROM / JOIN / WHERE / BY / ON / AND / OR / SELECT.
+cm.on("inputRead", (ed, change) => {
+  if (ed.state.completionActive) return;
+  const ch = change.text[0], cur = ed.getCursor();
+  const before = ed.getRange(CodeMirror.Pos(cur.line, 0), cur);
+  if (/^[A-Za-z_.]$/.test(ch) && !/\b\d+$/.test(before.slice(0, -1))) ed.showHint();  // not right after a number
+  else if (ch === " " && /\b(from|join|where|by|on|and|or|select|having)\s$/i.test(before)) ed.showHint();
+});
+
+// Context-aware suggestions (logic + tests in static/dash/complete.js).
+function smartHint(ed) {
+  const cur = ed.getCursor(), tok = ed.getTokenAt(cur);
+  if (/string|comment/.test(tok.type || "")) return null;
+  const before = ed.getRange(CodeMirror.Pos(0, 0), cur);
+  const {word, items} = SQLComplete.suggest(before, ed.getValue(), schema);
+  if (!items.length) return null;
+  const from = CodeMirror.Pos(cur.line, cur.ch - word.length);
+  return {from, to: cur, list: items.map(i => ({
+    text: i.text, displayText: i.display, className: "hint-" + i.kind,
+    hint: (cm2, data, c) => {
+      cm2.replaceRange(c.text, data.from, data.to);
+      if (i.cursorBack) { const p = cm2.getCursor(); cm2.setCursor(CodeMirror.Pos(p.line, p.ch - i.cursorBack)); }
+    },
+  }))};
+}
+
+function setHints() {
+  cm.setOption("hintOptions", {completeSingle: false, hint: smartHint});
+}
+
+function insert(text) { cm.replaceSelection(text); cm.focus(); }
+
+// Big databases: draw at most MAX_LIST tables, build a table's columns only when opened.
+const MAX_LIST = 200;
+function drawTables() {
+  if (!dbSel.value) { tablesEl.innerHTML = '<span class="muted">Pick a database.</span>'; return; }
+  const q = $("filter").value.toLowerCase(), all = Object.keys(schema);
+  const names = q ? all.filter(t => t.toLowerCase().includes(q)) : all;
+  if (!names.length) { tablesEl.innerHTML = '<span class="muted">No tables.</span>'; return; }
+  tablesEl.innerHTML = names.slice(0, MAX_LIST).map(t =>
+    `<div class="tbl" data-t="${esc(t)}"><span class="caret">▸</span><span class="nm" title="Insert table name">${esc(t)}</span><span class="pv">preview</span></div>`
+  ).join("") + (names.length > MAX_LIST
+    ? `<div class="muted" style="padding:6px 4px">Showing ${MAX_LIST} of ${names.length} tables. Type to filter.</div>` : "")
+    + `<div class="muted" style="padding:6px 4px">${all.length} tables · <a href="#" id="reloadSchema">reload schema</a></div>`;
+}
+
+tablesEl.addEventListener("click", e => {
+  if (e.target.id === "reloadSchema") { e.preventDefault(); return loadSchema(dbSel.value, true); }
+  const col = e.target.closest("[data-c]");
+  if (col) return insert(col.dataset.c);
+  const row = e.target.closest(".tbl"); if (!row) return;
+  const t = row.dataset.t;
+  if (e.target.classList.contains("nm")) return insert(t);
+  if (e.target.classList.contains("pv")) { cm.setValue(`SELECT *\nFROM ${t}\nLIMIT 50`); return run(); }
+  let cols = row.nextElementSibling;
+  if (cols && cols.classList.contains("cols")) { cols.remove(); row.querySelector(".caret").textContent = "▸"; return; }
+  row.insertAdjacentHTML("afterend", `<div class="cols">${schema[t].map(c => `<div data-c="${esc(c)}">${esc(c)}</div>`).join("")}</div>`);
+  row.querySelector(".caret").textContent = "▾";
+});
+
+let filterTimer;
+$("filter").addEventListener("input", () => { clearTimeout(filterTimer); filterTimer = setTimeout(drawTables, 120); });
+
+function loadSchema(db, refresh) {
+  dbField.value = db;
+  schema = {}; setHints();
+  if (!db) return drawTables();
+  tablesEl.innerHTML = '<span class="muted">Loading…</span>';
+  fetch(`/api/schema/${encodeURIComponent(db)}/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(d => {
+    schema = d.error ? {} : d; setHints(); drawTables();
+    if (d.error) tablesEl.innerHTML = `<div class="err">${esc(d.error)}</div>`;
+  });
+}
+
+dbSel.addEventListener("change", () => loadSchema(dbSel.value));
+
+fetch("/api/databases/").then(r => r.json()).then(list => {
+  if (list.error) { tablesEl.innerHTML = `<div class="err">${esc(list.error)}</div>`; return; }
+  dbSel.insertAdjacentHTML("beforeend", list.map(d => `<option>${esc(d)}</option>`).join(""));
+  const initial = dbField.value || localStorage.getItem("sd-db") || "";
+  if (list.includes(initial)) { dbSel.value = initial; loadSchema(initial); }
+});
+dbSel.addEventListener("change", () => { try { localStorage.setItem("sd-db", dbSel.value); } catch (e) {} });
+
+// X / Y column suggestions from the last result.
+let lastData = null;
+document.body.insertAdjacentHTML("beforeend", '<datalist id="colList"></datalist>');
+["id_x_col", "id_y_col"].forEach(id => { $(id).setAttribute("list", "colList"); $(id).setAttribute("autocomplete", "off"); $(id).placeholder = "Run query to get suggestions"; });
+
+function suggestColumns(d) {
+  const cols = d.columns || [];
+  $("colList").innerHTML = cols.map(c => `<option value="${esc(c)}">`).join("");
+  if (!cols.length) return;
+  const first = d.rows[0] || [];
+  const numeric = cols.filter((c, i) => typeof first[i] === "number");
+  const x = $("id_x_col"), y = $("id_y_col");
+  if (!cols.includes(x.value)) x.value = cols.find(c => !numeric.includes(c)) || cols[0];
+  if (!cols.includes(y.value)) y.value = numeric.find(c => c !== x.value) || cols[cols.length > 1 ? 1 : 0];
+}
+
+function rerender() {
+  if (lastData && !lastData.error) render($("out"), lastData, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
+}
+["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
+
+function run() {
+  const out = $("out"), t0 = performance.now();
+  out.innerHTML = '<span class="muted">Running…</span>'; $("meta").textContent = "";
+  fetch("{% url 'run_adhoc' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+    body: JSON.stringify({sql: cm.getValue(), database: dbSel.value, query_id: {{ obj.pk|default:"null" }}})})
+    .then(r => r.json()).then(d => {
+      lastData = d;
+      if (!d.error) suggestColumns(d);
+      render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
+      if (!d.error) $("meta").textContent = `${d.rows.length} rows · ${Math.round(performance.now() - t0)} ms`;
+    })
+    .catch(e => render(out, {error: String(e)}));
+}
+$("run").onclick = run;
+</script>
+{% endblock %}
