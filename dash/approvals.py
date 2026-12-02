@@ -49,8 +49,10 @@ def decide(query, reviewer, action, note="", seen_hash=""):
     query = Query.objects.select_for_update().get(pk=query.pk)   # serialise concurrent decisions
     if not seen_hash or seen_hash != query.fingerprint:
         raise ApprovalError("This query changed after you opened it. Reload and review the current SQL.")
+    last_request = query.reviews.filter(action="requested").first()
+    if last_request and last_request.actor_id == reviewer.id:
+        raise ApprovalError("You submitted this query, so someone else has to review it.")
     if action == "approve":
-        last_request = query.reviews.filter(action="requested").first()
         if not last_request or last_request.sql_hash != query.fingerprint:
             raise ApprovalError("The SQL differs from what was submitted for approval. Ask the owner to re-request.")
     if not can_approve(reviewer, query):

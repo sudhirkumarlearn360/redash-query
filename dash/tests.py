@@ -3,7 +3,7 @@ import json
 from django.contrib.auth.models import Group, User
 from django.test import Client, TestCase
 
-from .models import Query, QueryRun, fingerprint
+from .models import Query, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
 
 
@@ -305,3 +305,27 @@ class ApprovalTests(TestCase):
     def test_admin_cannot_set_approval_fields(self):
         from .admin import QueryAdmin
         self.assertTrue({"status", "approved_hash", "approved_by"} <= set(QueryAdmin.readonly_fields))
+
+    def test_requester_cannot_decide_even_if_owner_changes(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        # Simulate ownership moved to an approver after the request.
+        Query.objects.filter(pk=self.q.pk).update(owner=self.approver2)
+        self._in(self.analyst, "Approvers")
+        self.post(self.analyst, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+
+    def test_admin_locks_owner_and_audit_log(self):
+        from django.contrib.admin.sites import site
+        from .admin import QueryAdmin, QueryReviewAdmin
+        self.assertIn("owner", QueryAdmin(Query, site).get_readonly_fields(None, obj=self.q))
+        self.assertFalse(QueryReviewAdmin(QueryReview, site).has_add_permission(None))
+
+    def test_admin_sql_edit_resets_approval(self):
+        from django.contrib.admin.sites import site
+        from .admin import QueryAdmin
+        self._approve()
+        self.q.sql = "SELECT 42"
+        QueryAdmin(Query, site).save_model(type("R", (), {"user": self.approver})(), self.q, None, True)
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.DRAFT)
