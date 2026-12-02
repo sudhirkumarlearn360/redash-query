@@ -55,7 +55,8 @@ li.CodeMirror-hint-active.hint-kw,li.CodeMirror-hint-active.hint-fn{background:v
 .health.lvl-fast{border-left-color:var(--good)}.health.lvl-fast .lvl{background:var(--good-bg);color:var(--good)}
 .health.lvl-moderate{border-left-color:var(--info)}.health.lvl-moderate .lvl{background:var(--info-bg);color:var(--info)}
 .health.lvl-slow{border-left-color:var(--warn)}.health.lvl-slow .lvl{background:var(--warn-bg);color:var(--warn)}
-.health.lvl-choke{border-left-color:var(--bad)}.health.lvl-choke .lvl{background:var(--bad-bg);color:var(--bad)}
+.health.lvl-choke,.health.lvl-unestimated{border-left-color:var(--bad)}.health.lvl-choke .lvl,.health.lvl-unestimated .lvl{background:var(--bad-bg);color:var(--bad)}
+.health .gate{margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .findings{margin:8px 0 0;padding-left:18px}.findings li{margin-bottom:6px}
 .findings .sev-danger b{color:var(--bad)}.findings .sev-warn b{color:var(--warn)}
 .findings .tip{color:var(--muted);font-size:12.5px;margin-top:2px}
@@ -64,6 +65,7 @@ li.CodeMirror-hint-active.hint-kw,li.CodeMirror-hint-active.hint-fn{background:v
 .lvlpill{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:12px}
 .lvlpill.lvl-fast{background:var(--good-bg);color:var(--good)}.lvlpill.lvl-moderate{background:var(--info-bg);color:var(--info)}
 .lvlpill.lvl-slow{background:var(--warn-bg);color:var(--warn)}.lvlpill.lvl-choke{background:var(--bad-bg);color:var(--bad)}
+.lvlpill.lvl-unestimated{background:var(--bad-bg);color:var(--bad)}
 .sugg{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
 .sugg pre{background:var(--bg);padding:8px;border-radius:6px;white-space:pre-wrap;font-size:12.5px;margin:6px 0}
 .ix{margin-top:6px}.ix code{font-size:12px}
@@ -77,6 +79,7 @@ button.secondary{background:transparent;color:var(--accent);border:1px solid var
 .CodeMirror-hints{font-size:12.5px;max-height:16em}
 .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
 kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11px}
+.addboard{display:flex;gap:8px;flex-wrap:wrap}.addboard select,.addboard input{flex:1;min-width:160px;width:auto}
 </style>
 {% endblock %}
 
@@ -97,7 +100,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
     <form method="post" class="card" id="qform">
       {% csrf_token %}
       <h3><span>{% if obj %}{% if readonly %}{{ obj.name }}{% else %}Edit: {{ obj.name }}{% endif %}{% else %}New query{% endif %}</span>
-        {% if obj %}<span class="st st-{{ obj.status }}">{{ obj.get_status_display }}{% if obj.status == "approved" and obj.approved_by %} by {{ obj.approved_by.username }}{% endif %}</span>{% endif %}</h3>
+        {% if obj %}{% with st=obj.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ obj.health_label }}. Only heavy queries (Slow / Will choke) need approval.">{{ st.1 }}{% if st.0 == "approved" and obj.approved_by %} by {{ obj.approved_by.username }}{% endif %}</span>{% endwith %}{% endif %}</h3>
       {% if obj.review_note %}<div class="flash {% if obj.status == 'rejected' %}error{% endif %}">Reviewer note: {{ obj.review_note }}</div>{% endif %}
       {{ form.non_field_errors }}{{ form.database }}
       <label>Name</label>{{ form.name.errors }}{{ form.name }}
@@ -111,9 +114,8 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <div><label>Chart</label>{{ form.chart }}</div>
         <div><label>X / label column</label>{{ form.x_col }}</div>
         <div><label>Y / value column</label>{{ form.y_col }}</div>
-        <div><label>Position</label>{{ form.position }}</div>
       </div>
-      <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
+      <p></p>
       <button type="button" id="run">▶ Run</button>
       {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">🩺 Check health</button>{% endif %}
       {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">✨ Analyze with AI</button>{% endif %}
@@ -122,12 +124,33 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       {% else %}<button type="submit">Save as my copy</button>
       <span class="muted">Owned by {{ obj.owner.username|default:"someone else" }}. Saving creates your own copy.</span>{% endif %}
     </form>
+    {% if obj %}
+    <div class="card" style="margin-top:12px" id="boards">
+      <h3><span>Dashboards</span></h3>
+      {% if on_boards %}<div style="margin-bottom:8px">On: {% for b in on_boards %}<a href="{% url 'board' b.pk %}">{{ b.name }}</a>{% if not b.published %} <span class="muted">(draft)</span>{% endif %}{% if not forloop.last %}, {% endif %}{% endfor %}</div>
+      {% else %}<div class="muted" style="margin-bottom:8px">Not on any dashboard yet.</div>{% endif %}
+      {% if can_add %}
+      <form method="post" action="{% url 'add_to_dashboard' obj.pk %}" class="addboard">{% csrf_token %}
+        <select name="dashboard" id="boardPick" required>
+          <option value="">— Add to dashboard… —</option>
+          {% for b in my_boards %}<option value="{{ b.pk }}">{{ b.name }}{% if not b.published %} (draft){% endif %}</option>{% endfor %}
+          <option value="new">＋ New dashboard…</option>
+        </select>
+        <input name="new_name" id="newBoardName" placeholder="New dashboard name" maxlength="200" hidden>
+        <select name="width" title="Widget size">{% for v, l in widths %}<option value="{{ v }}"{% if v == 3 %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+        <button>Add</button>
+      </form>
+      <div class="hint">Uses this query's chart and X / Y columns; you can change them per dashboard. Save your changes first.
+        {% if obj.status != "approved" %}Viewers see it once the query is approved.{% endif %}</div>
+      {% endif %}
+    </div>
+    {% endif %}
     {% if can_request or can_review %}
     <div class="card" style="margin-top:12px">
       <h3><span>Approval</span></h3>
       {% if can_request %}
         <form method="post" action="{% url 'request_approval' obj.pk %}">{% csrf_token %}
-          <button>Request approval</button> <span class="muted">An approver (not you) reviews it before it reaches the dashboard. Save your latest changes first.</span>
+          <button id="requestBtn">Request approval</button> <span class="muted">This is a heavy query ({{ obj.health_label }}). An approver (not you) must approve it before anyone can run it. Save your latest changes first.</span>
         </form>
       {% endif %}
       {% if can_review %}
@@ -142,7 +165,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
     </div>
     {% endif %}
     {% if obj and editable %}
-    <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?')" style="margin-top:8px">
+    <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?{% with n=obj.widgets.count %}{% if n %} It is also removed from {{ n }} dashboard widget{{ n|pluralize }}.{% endif %}{% endwith %}')" style="margin-top:8px">
       {% csrf_token %}<button class="ghost">Delete</button>
     </form>
     {% endif %}
@@ -153,6 +176,15 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 
 {% block js %}
 <script>
+// "Add to dashboard": picking "New dashboard…" asks for a name.
+(() => {
+  const pick = document.getElementById("boardPick"), name = document.getElementById("newBoardName");
+  if (!pick) return;
+  pick.addEventListener("change", () => {
+    name.hidden = pick.value !== "new"; name.required = pick.value === "new";
+    if (pick.value === "new") name.focus();
+  });
+})();
 const $ = id => document.getElementById(id);
 const dbSel = $("db"), dbField = $("id_database"), tablesEl = $("tables");
 let schema = {};
@@ -178,6 +210,9 @@ const cm = CodeMirror.fromTextArea($("id_sql"), {
   mode: "text/x-mysql", lineNumbers: true, indentWithTabs: false, smartIndent: true,
   extraKeys: keys, hintOptions: {completeSingle: false},
 });
+// Keep the hidden textarea in sync, so the browser's form checks and every way of submitting
+// (Save button, ⌘/Ctrl+S, "Save now" in the approval panel) send the current SQL.
+cm.on("change", () => cm.save());
 
 // Same shortcuts when focus is outside the editor (name field, selects…).
 document.addEventListener("keydown", e => {
@@ -370,6 +405,11 @@ function run(opts) {
         showHealth(d.health, {confirm: () => run({confirm: true, target})});
         return;
       }
+      if (d.needs_approval) {
+        out.innerHTML = '<span class="muted">Not run: heavy queries need approval. See above.</span>';
+        showHealth(d.health, {approval: d});
+        return;
+      }
       showHealth(d.health);
       lastData = d;
       if (!d.error) suggestColumns(d);
@@ -392,10 +432,29 @@ function showHealth(h, opts) {
       `<li class="sev-${f.severity}"><b>${esc(f.title)}</b>: ${esc(f.detail)}<div class="tip">💡 ${esc(f.tip)}</div></li>`).join("") + "</ul>";
   }
   if (opts && opts.confirm) {
-    html += '<div class="confirm"><b>This query could overload the database.</b> ' +
+    html += '<div class="confirm"><b>Heavy query — you are an approver, so you may run it yourself (logged).</b> ' +
             '<button type="button" id="runAnyway">Run anyway</button> <button type="button" class="ghost" id="cancelRun">Cancel</button></div>';
   }
+  if (opts && opts.approval) {
+    const a = opts.approval;
+    const what = a.status === "pending" ? "Approval is already requested — waiting for an approver."
+      : a.can_request ? "Request approval; it runs as soon as an approver approves it."
+      : a.saved ? "Ask the owner to request approval, or save your own copy and request it."
+      : "Save this query, then request approval.";
+    html += `<div class="gate"><b>Heavy query: needs an approver's OK before it runs.</b> <span>${esc(what)}</span>` +
+      (a.can_request ? ' <button type="button" id="gateRequest">Request approval</button>' : "") +
+      (!a.saved ? ' <button type="button" id="gateSave">Save now</button>' : "") +
+      ($("aiBtn") ? ' <button type="button" class="secondary" id="gateAi">✨ Analyze with AI</button>' : "") +
+      ' <button type="button" class="ghost" id="gateClose">Close</button></div>';
+  }
   el.innerHTML = html;
+  if (opts && opts.approval) {
+    const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
+    on("gateRequest", () => $("requestBtn").click());
+    on("gateSave", () => $("qform").requestSubmit());
+    on("gateAi", () => $("aiBtn").click());
+    on("gateClose", () => el.querySelector(".gate").remove());
+  }
   if (opts && opts.confirm) {
     $("runAnyway").onclick = () => { el.querySelector(".confirm").remove(); opts.confirm(); };
     $("cancelRun").onclick = () => el.querySelector(".confirm").remove();
@@ -449,7 +508,10 @@ function showAI(a) {
 function runSaved() {
   const out = $("out"); out.innerHTML = '<span class="muted">Running…</span>';
   fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
-    .then(d => { lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value); })
+    .then(d => {
+      if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
+      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
+    })
     .catch(e => render(out, {error: String(e)}));
 }
 if (READONLY) cm.setOption("readOnly", true);

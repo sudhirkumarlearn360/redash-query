@@ -1,14 +1,22 @@
-"""Approval workflow: maker-checker on saved queries.
+"""Approval workflow: saving is free; HEAVY queries need an approver's OK before they run.
 
 Rules
-- Only the owner requests approval (from draft or rejected).
+- Heavy = the health check rates it Slow or Will choke (APPROVAL_LEVEL), or can't estimate it.
+- Light queries run for everyone who can see them. Nobody needs to approve them.
+- A heavy query runs once an approved saved query has exactly the same SQL+database
+  (fingerprint). Editing the SQL cancels the approval.
+- Approvers may run a heavy query themselves after a confirm click (logged as an override),
+  but only from the editor; dashboards never run unapproved heavy queries.
+- Only the owner requests approval (from draft or rejected), and only for a heavy query.
 - Only users with dash.approve_query decide, and never on their own query.
-- Approval is tied to the SQL+database fingerprint: any edit resets the query to draft.
 """
 from django.db import transaction
 from django.utils import timezone
 
-from .models import Query, QueryReview
+from . import analyzer
+from .models import Query, QueryReview, fingerprint, is_heavy
+
+OK, NEEDS_CONFIRM, NEEDS_APPROVAL, OVERRIDE = "ok", "needs_confirm", "needs_approval", "override"
 
 
 class ApprovalError(Exception):
@@ -20,10 +28,31 @@ def can_approve(user, query):
 
 
 def can_run_saved(user, query):
-    """Approved queries run for everyone; drafts only for their owner and approvers."""
-    if query.is_approved:
-        return True
-    return query.owner_id == user.id or user.has_perm("dash.approve_query")
+    """Every signed-in user may see and open saved queries. Whether it actually runs is
+    decided by gate() (heavy queries need approval)."""
+    return bool(user and user.is_authenticated)
+
+
+def approved_sql(database, sql):
+    """The approved saved query with exactly this SQL+database, if any."""
+    return Query.objects.filter(status=Query.APPROVED, approved_hash=fingerprint(database or None, sql)).first()
+
+
+def record_health(query, level):
+    """Remember the latest health level on the saved query (without touching 'updated')."""
+    if level and level != "unknown" and level != query.health_level:
+        Query.objects.filter(pk=query.pk).update(health_level=level, health_checked_at=timezone.now())
+        query.health_level = level
+
+
+def gate(user, sql, database, confirm=False, allow_override=True):
+    """-> (verdict, health). verdict: ok | needs_confirm | needs_approval | override."""
+    health = analyzer.analyze(sql, database or None)
+    if not is_heavy(health["level"]) or approved_sql(database, sql):
+        return OK, health
+    if allow_override and user.has_perm("dash.approve_query"):
+        return (OVERRIDE if confirm else NEEDS_CONFIRM), health
+    return NEEDS_APPROVAL, health
 
 
 def _log(query, action, actor, note=""):
@@ -36,6 +65,10 @@ def request_approval(query, user):
         raise ApprovalError("Only the owner can request approval.")
     if query.status not in (Query.DRAFT, Query.REJECTED):
         raise ApprovalError(f"This query is already {query.get_status_display().lower()}.")
+    health = analyzer.analyze(query.sql, query.database or None)
+    record_health(query, health["level"])
+    if not is_heavy(health["level"]):
+        raise ApprovalError(f"No approval needed: this query is {health['label']}, so anyone can run it.")
     query.status, query.review_note = Query.PENDING, ""
     query.save(update_fields=["status", "review_note"])
     _log(query, "requested", user)

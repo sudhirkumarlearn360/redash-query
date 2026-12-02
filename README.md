@@ -51,21 +51,37 @@ Add users in **Admin → Users** and put them in one group:
 
 | Group | Can do |
 |---|---|
-| Viewers | See the dashboard and run approved queries (read-only) |
-| Analysts | Write and run SQL in the editor, save queries, request approval, use AI review |
-| Approvers | Everything Analysts can, plus approve / reject / revoke **other people's** queries |
+| Viewers | Open dashboards and saved queries (read-only) and run them |
+| Analysts | Write and run SQL in the editor, save queries, build dashboards, request approval, use AI review |
+| Approvers | Everything Analysts can, plus approve / reject / revoke **other people's** heavy queries |
 
-- Saved queries start as **Draft**. The owner clicks **Request approval**; an approver reviews it on
-  **Approvals**. Only approved queries reach the dashboard and Viewers.
-- Approval is tied to the exact SQL: editing it sends the query back to Draft.
-- Nobody can approve a query they own, submitted, or edited. Every action is logged.
+**Saving needs no approval. Only heavy queries need approval before they run.**
+- Heavy = the health check rates it **Slow** or **Will choke** (`APPROVAL_LEVEL=slow`; set `choke`
+  to require approval only for "Will choke"). If MySQL can't even plan it in 5 s, it counts as heavy.
+- Light queries run for everyone straight away: in the editor, on dashboards, on read-only pages.
+- A heavy query is blocked everywhere until approved: the owner saves it and clicks **Request
+  approval**; an approver (not the owner, submitter or editor) approves it on **Approvals**.
+  After that anyone can run it, including dashboard widgets (manual ↻ only, no auto-refresh).
+- Approval is tied to the exact SQL + database (trailing `;` and spaces don't matter). Editing
+  the SQL needs a new approval; approvers can revoke at any time. Every action is logged.
+- Approvers may run a heavy query themselves from the editor with **Run anyway**; it's logged as
+  an override (Admin → Query runs). Dashboards never run unapproved heavy queries.
+- Everyone signed in can read saved SQL, including any values written in it.
 - Everyone signs in at `/login/` (staff can still use `/admin/`).
+
+## Dashboards
+- **Dashboards** (home page) lists published dashboards and your drafts. Analysts create them
+  with **+ New dashboard**, or from a saved query: **Add to dashboard → ＋ New dashboard…**.
+- A new dashboard is a **draft** (only you see it). **✎ Edit** to add widgets, resize them
+  (⅓ ½ ⅔ full), retitle, change the chart or X/Y per widget, reorder (drag ⠿ or ◀ ▶) and set
+  auto-refresh. **Publish** to show it to everyone.
+- Only the owner (or staff) edits, publishes or deletes a dashboard. Deleting it keeps the queries.
 
 ## Query health check
 Before every editor run, the app asks MySQL for its plan (EXPLAIN; the query is not run) and shows
 **Fast / Moderate / Slow / Will choke** with fixes: full table scans (with a suggested index),
 joins without an index, `LIKE '%x'`, functions on columns in WHERE, big sorts, and more.
-"Will choke" queries need a second click (**Run anyway**). Thresholds: `HEALTH_WARN_ROWS`,
+Heavy queries need approval (see above). Thresholds: `HEALTH_WARN_ROWS`,
 `HEALTH_DANGER_ROWS`. Use **Check health** to see it without running.
 
 ## AI review (optional, Claude)

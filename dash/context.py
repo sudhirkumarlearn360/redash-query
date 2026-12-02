@@ -1,4 +1,4 @@
-from .models import Query
+from .models import LEVELS, UNESTIMATED, Query, is_heavy
 
 
 def nav(request):
@@ -6,4 +6,6 @@ def nav(request):
     user = getattr(request, "user", None)
     if not user or not user.is_authenticated or not user.has_perm("dash.approve_query"):
         return {}
-    return {"pending_approvals": Query.objects.filter(status=Query.PENDING).exclude(owner=user).count()}
+    heavy = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
+    return {"pending_approvals": Query.objects.filter(status=Query.PENDING, health_level__in=heavy)
+            .exclude(owner=user).count()}

@@ -1,0 +1,40 @@
+{% extends "dash/base.html" %}
+{% block title %}Dashboards{% endblock %}
+{% block head %}
+<style>
+.boards{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}
+.boards a.card{display:block;color:var(--text);transition:border-color .15s}
+.boards a.card:hover{border-color:var(--accent)}
+.boards .name{font-weight:700;font-size:15px;margin-bottom:4px}
+.boards .desc{color:var(--muted);font-size:13px;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.newboard{display:flex;gap:8px;max-width:520px;margin-bottom:14px}.newboard input{flex:1}
+.head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:12px}.head h2{margin:0}
+</style>
+{% endblock %}
+{% block content %}
+<div class="head"><h2>Dashboards</h2></div>
+{% if can_create %}
+<form method="post" action="{% url 'dashboard_new' %}" class="newboard">{% csrf_token %}
+  <input name="name" placeholder="New dashboard name, e.g. Counselling funnel" maxlength="200" required>
+  <button>+ New dashboard</button>
+</form>
+{% endif %}
+{% include "dash/_tabs.html" with placeholder="Search dashboards…" %}
+<div class="boards">
+{% for b in page %}
+  <a class="card" href="{% url 'board' b.pk %}">
+    <div class="name">{{ b.name }}</div>
+    {% if b.description %}<div class="desc" title="{{ b.description }}">{{ b.description }}</div>{% endif %}
+    <div class="muted">
+      {% if b.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft">Draft</span>{% endif %}
+      · {{ b.n_widgets }} widget{{ b.n_widgets|pluralize }}
+      · {% if b.owner == request.user %}<b>me</b>{% else %}{{ b.owner.username|default:"—" }}{% endif %}
+      · <span title="{{ b.updated }}">{{ b.updated|timesince }} ago</span>
+    </div>
+  </a>
+{% empty %}
+  <p class="muted">{% if search %}No dashboards match “{{ search }}”.{% elif can_create %}No dashboards yet. Name one above, or open a saved query and use <b>Add to dashboard</b>.{% else %}Nothing published yet.{% endif %}</p>
+{% endfor %}
+</div>
+{% include "dash/_pager.html" %}
+{% endblock %}

@@ -8,6 +8,8 @@ from django.test import Client, TestCase, override_settings
 from .models import Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
 
+LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "tests"}}
+
 
 class HistoryAndScopeTests(TestCase):
     def setUp(self):
@@ -156,17 +158,37 @@ class CheckSqlTests(TestCase):
             check_sql("SELECT 1; DROP TABLE t")
 
 
+def fake_analyze(sql, database=None):
+    """Test double for the health check: SQL mentioning 'big' is heavy (Will choke)."""
+    heavy = "big" in (sql or "").lower()
+    return {"level": "choke" if heavy else "fast", "label": "Will choke" if heavy else "Fast", "estimate": "",
+            "findings": [], "tables": [], "examined_rows": 10**9 if heavy else 1}
+
+
+RESULT = {"columns": ["x"], "rows": [[1]], "truncated": False}
+
+
+@override_settings(CACHES=LOCMEM)
 class ApprovalTests(TestCase):
-    """Permission matrix + maker-checker workflow."""
+    """Saving is free; heavy queries need maker-checker approval before anyone runs them."""
 
     def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from . import analyzer, runner
+        for target, kw in ((analyzer, {"side_effect": fake_analyze}), (runner, {"return_value": dict(RESULT)})):
+            p = patch.object(target, "analyze" if target is analyzer else "run", **kw)
+            p.start()
+            self.addCleanup(p.stop)
         mk = lambda name, group: User.objects.create_user(name, password="pw") if not group else \
             self._in(User.objects.create_user(name, password="pw"), group)
         self.viewer = mk("viewer", "Viewers")
         self.analyst = mk("analyst", "Analysts")
         self.approver = mk("approver", "Approvers")
         self.approver2 = mk("approver2", "Approvers")
-        self.q = Query.objects.create(name="draft-q", sql="SELECT 1", owner=self.analyst)
+        self.q = Query.objects.create(name="heavy-q", sql="SELECT * FROM big", owner=self.analyst,
+                                      health_level="choke")
+        self.light = Query.objects.create(name="light-q", sql="SELECT 1", owner=self.analyst, health_level="fast")
 
     def _in(self, user, group):
         user.groups.add(Group.objects.get(name=group))
@@ -186,44 +208,98 @@ class ApprovalTests(TestCase):
     def get(self, user, url):
         return self.as_(user).get(url, HTTP_HOST="localhost")
 
-    def run_sql(self, user):
-        return self.as_(user).post("/api/run/", json.dumps({"sql": "SELECT 1"}),
+    def run_sql(self, user, sql="SELECT 1", **extra):
+        return self.as_(user).post("/api/run/", json.dumps({"sql": sql, **extra}),
                                    content_type="application/json", HTTP_HOST="localhost")
 
+    def saved(self, user, q=None):
+        return self.get(user, f"/api/query/{(q or self.q).pk}/").status_code
+
+    def _approve(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+
+    # ---- who sees / runs what
     def test_viewer_cannot_run_editor_sql_or_write(self):
         self.assertEqual(self.run_sql(self.viewer).status_code, 403)
         self.assertEqual(self.get(self.viewer, "/query/new/").status_code, 403)
         self.assertEqual(self.post(self.viewer, "/query/new/", {"name": "x", "sql": "SELECT 1",
-                                                               "chart": "table", "position": 0}).status_code, 403)
+                                                               "chart": "table"}).status_code, 403)
 
-    def test_viewer_cannot_see_or_run_drafts(self):
-        self.assertEqual(self.get(self.viewer, f"/query/{self.q.pk}/").status_code, 403)
-        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
-        self.assertNotIn("draft-q", self.get(self.viewer, "/queries/").content.decode())
+    def test_saving_needs_no_approval_light_query_runs_for_everyone(self):
+        r = self.post(self.analyst, "/query/new/", {"name": "new-light", "sql": "SELECT 2", "chart": "table"})
+        new = Query.objects.get(name="new-light")
+        self.assertEqual((r.status_code, new.status, new.health_level), (302, Query.DRAFT, "fast"))
+        self.assertEqual(new.approval_state[0], "free")
+        for user in (self.viewer, self.analyst, self.approver):
+            self.assertEqual(self.saved(user, new), 200)
+        self.assertIn("new-light", self.get(self.viewer, "/queries/").content.decode())
+        self.assertEqual(self.get(self.viewer, f"/query/{new.pk}/").status_code, 200)       # read-only page
 
-    def test_full_flow_and_dashboard(self):
+    def test_heavy_unapproved_query_runs_for_nobody_from_saved(self):
+        for user in (self.viewer, self.analyst, self.approver):      # even the owner and approvers
+            self.assertEqual(self.saved(user), 409)
+        self.assertEqual(self.get(self.viewer, f"/query/{self.q.pk}/").status_code, 200)   # can still look
+        self.assertIn("heavy-q", self.get(self.viewer, "/queries/").content.decode())
+
+    def test_saving_heavy_sql_marks_it_needing_approval(self):
+        self.post(self.analyst, f"/query/{self.light.pk}/", {"name": "light-q", "sql": "SELECT * FROM big2",
+                                                            "chart": "table"})
+        self.light.refresh_from_db()
+        self.assertEqual((self.light.health_level, self.light.approval_state[0]), ("choke", "needs"))
+        self.assertEqual(self.saved(self.viewer, self.light), 409)
+
+    def test_full_flow_heavy_query(self):
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.PENDING)
-        self.assertNotIn("draft-q", self.get(self.viewer, "/").content.decode())
-        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve", "note": "looks fine"})
+        self.assertEqual(self.saved(self.viewer), 409)
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve", "note": "ok at night"})
         self.q.refresh_from_db()
         self.assertTrue(self.q.is_approved)
         self.assertEqual(self.q.approved_by, self.approver)
-        self.assertIn("draft-q", self.get(self.viewer, "/").content.decode())
-        self.assertEqual(self.get(self.viewer, f"/query/{self.q.pk}/").status_code, 200)   # read-only view
+        self.assertEqual(self.saved(self.viewer), 200)
+        # The same approved SQL typed in the editor runs too (trailing ';' and spaces don't matter).
+        self.assertEqual(self.run_sql(self.analyst, "SELECT * FROM big ;  ").status_code, 200)
 
+    def test_light_query_request_is_refused(self):
+        self.post(self.analyst, f"/query/{self.light.pk}/request-approval/")
+        self.light.refresh_from_db()
+        self.assertEqual(self.light.status, Query.DRAFT)
+
+    def test_editor_gate_analyst_needs_approval_approver_confirms(self):
+        r = self.run_sql(self.analyst, "SELECT * FROM big_other")
+        self.assertEqual(r.status_code, 409)
+        self.assertTrue(r.json()["needs_approval"])
+        self.assertFalse(r.json()["saved"])
+        self.assertEqual(self.run_sql(self.analyst, "SELECT * FROM big_other", confirm_risk=True).status_code, 409)
+        r = self.run_sql(self.approver, "SELECT * FROM big_other")
+        self.assertEqual(r.status_code, 409)
+        self.assertTrue(r.json()["needs_confirm"])
+        self.assertEqual(self.run_sql(self.approver, "SELECT * FROM big_other", confirm_risk=True).status_code, 200)
+        self.assertTrue(QueryRun.objects.get(user=self.approver).override)
+        self.assertEqual(self.run_sql(self.analyst, "SELECT 1").status_code, 200)        # light: no gate
+        self.assertFalse(QueryRun.objects.get(user=self.analyst).override)
+
+    def test_editor_gate_offers_request_for_owners_saved_query(self):
+        r = self.run_sql(self.analyst, self.q.sql, query_id=self.q.pk)
+        self.assertEqual((r.status_code, r.json()["saved"], r.json()["can_request"]), (409, True, True))
+        r = self.as_(self.approver2).post("/api/run/", json.dumps({"sql": self.q.sql, "query_id": self.q.pk}),
+                                          content_type="application/json", HTTP_HOST="localhost")
+        self.assertTrue(r.json()["needs_confirm"])
+
+    # ---- maker-checker
     def test_cannot_approve_own_query(self):
-        own = Query.objects.create(name="mine", sql="SELECT 2", owner=self.approver, status=Query.PENDING)
+        own = Query.objects.create(name="mine", sql="SELECT * FROM big", owner=self.approver, status=Query.PENDING,
+                                   health_level="choke")
         self.post(self.approver, f"/query/{own.pk}/decide/", {"action": "approve"})
         own.refresh_from_db()
         self.assertEqual(own.status, Query.PENDING)
 
     def test_analyst_cannot_approve(self):
-        self.q.status = Query.PENDING
-        self.q.save()
-        other = User.objects.create_user("o", password="pw")
-        self._in(other, "Analysts")
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        other = self._in(User.objects.create_user("o", password="pw"), "Analysts")
         self.post(other, f"/query/{self.q.pk}/decide/", {"action": "approve"})
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.PENDING)
@@ -242,47 +318,51 @@ class ApprovalTests(TestCase):
         self.q.refresh_from_db()
         self.assertEqual((self.q.status, self.q.review_note), (Query.REJECTED, "add a LIMIT"))
 
-    def _approve(self):
-        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
-        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
-        self.q.refresh_from_db()
-
     def test_editing_sql_resets_approval(self):
         self._approve()
-        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 999",
-                                                       "chart": "table", "position": 0})
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "heavy-q", "sql": "SELECT * FROM big2",
+                                                       "chart": "table"})
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.DRAFT)
         self.assertFalse(self.q.is_approved)
-        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
+        self.assertEqual(self.saved(self.viewer), 409)
+
+    def test_editing_to_light_sql_needs_nothing(self):
+        self._approve()
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "heavy-q", "sql": "SELECT 5", "chart": "table"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.approval_state[0], "free")
+        self.assertEqual(self.saved(self.viewer), 200)
 
     def test_renaming_keeps_approval(self):
         self._approve()
-        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "renamed", "sql": "SELECT 1",
-                                                       "chart": "bar", "position": 0})
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "renamed", "sql": "SELECT * FROM big",
+                                                       "chart": "bar"})
         self.q.refresh_from_db()
         self.assertTrue(self.q.is_approved)
 
     def test_sql_changed_outside_app_is_not_trusted(self):
         self._approve()
-        Query.objects.filter(pk=self.q.pk).update(sql="SELECT 2")   # e.g. edited via admin/DB
+        Query.objects.filter(pk=self.q.pk).update(sql="SELECT * FROM big3")   # e.g. edited via admin/DB
         self.q.refresh_from_db()
         self.assertFalse(self.q.is_approved)
-        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
+        self.assertEqual(self.saved(self.viewer), 409)
 
     def test_revoke_is_immediate(self):
         self._approve()
+        self.assertEqual(self.saved(self.viewer), 200)
         self.post(self.approver2, f"/query/{self.q.pk}/decide/", {"action": "revoke", "note": "too heavy"})
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.DRAFT)
-        self.assertNotIn("draft-q", self.get(self.viewer, "/").content.decode())
+        self.assertEqual(self.saved(self.viewer), 409)
 
-    def test_owner_can_run_own_draft(self):
-        self.assertNotEqual(self.get(self.analyst, f"/api/query/{self.q.pk}/").status_code, 403)
-
-    def test_approvals_page_for_approvers_only(self):
+    def test_approvals_page_for_approvers_only_and_lists_heavy_only(self):
+        Query.objects.create(name="old-light-pending", sql="SELECT 3", owner=self.analyst, status=Query.PENDING)
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
         self.assertEqual(self.get(self.analyst, "/approvals/").status_code, 403)
-        self.assertEqual(self.get(self.approver, "/approvals/").status_code, 200)
+        page = self.get(self.approver, "/approvals/").content.decode()
+        self.assertIn("heavy-q", page)
+        self.assertNotIn("old-light-pending", page)
 
     def test_audit_trail(self):
         self._approve()
@@ -293,12 +373,12 @@ class ApprovalTests(TestCase):
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
         seen = Query.objects.get(pk=self.q.pk).fingerprint
         # Owner edits (resets to draft) and re-requests while the approver still has the old page open.
-        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 666",
-                                                       "chart": "table", "position": 0})
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "heavy-q", "sql": "SELECT * FROM big666",
+                                                       "chart": "table"})
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
         self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve", "sql_hash": seen})
         self.q.refresh_from_db()
-        self.assertEqual(self.q.status, Query.PENDING)     # not approved: approver never saw SELECT 666
+        self.assertEqual(self.q.status, Query.PENDING)     # not approved: approver never saw the new SQL
 
     def test_history_needs_analyst(self):
         self.assertEqual(self.get(self.viewer, "/history/").status_code, 403)
@@ -310,8 +390,7 @@ class ApprovalTests(TestCase):
 
     def test_requester_cannot_decide_even_if_owner_changes(self):
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
-        # Simulate ownership moved to an approver after the request.
-        Query.objects.filter(pk=self.q.pk).update(owner=self.approver2)
+        Query.objects.filter(pk=self.q.pk).update(owner=self.approver2)      # ownership moved after the request
         self._in(self.analyst, "Approvers")
         self.post(self.analyst, f"/query/{self.q.pk}/decide/", {"action": "approve"})
         self.q.refresh_from_db()
@@ -320,8 +399,8 @@ class ApprovalTests(TestCase):
     def test_editor_of_sql_cannot_approve_it(self):
         self.approver.is_staff = True              # staff can edit anyone's query
         self.approver.save()
-        self.post(self.approver, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 'approver wrote this'",
-                                                        "chart": "table", "position": 0})
+        self.post(self.approver, f"/query/{self.q.pk}/", {"name": "heavy-q", "sql": "SELECT 'approver' FROM big",
+                                                        "chart": "table"})
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
         self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
         self.q.refresh_from_db()
@@ -341,13 +420,16 @@ class ApprovalTests(TestCase):
         from django.contrib.admin.sites import site
         from .admin import QueryAdmin
         self._approve()
-        self.q.sql = "SELECT 42"
+        self.q.sql = "SELECT 42 FROM big"
         QueryAdmin(Query, site).save_model(type("R", (), {"user": self.approver})(), self.q, None, True)
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.DRAFT)
 
+    def test_fingerprint_ignores_trailing_semicolons(self):
+        self.assertEqual(fingerprint("db", "SELECT 1"), fingerprint("db", "  SELECT 1 ;; \n"))
+        self.assertNotEqual(fingerprint("db", "SELECT 1"), fingerprint("db", "SELECT 2"))
 
-LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "tests"}}
+
 
 
 def _fixture(name):
@@ -413,6 +495,34 @@ class AnalyzerTests(TestCase):
         small = self._analyze_with(_fixture("explain_v2_join_lookup"), rows=17)
         self.assertFalse([f for f in small["findings"] if "equality" in f["title"]])
 
+    def test_limit_on_big_table_is_not_heavy(self):
+        from .models import is_heavy
+        scan = {"operation": "Table scan on queue_student", "access_type": "table", "table_name": "queue_student",
+                "schema_name": "counselqueue", "estimated_rows": 5_000_000.0}
+        plan = {"query_plan": {"operation": "Limit: 10 row(s)", "access_type": "limit", "limit": 10,
+                               "estimated_rows": 10.0, "inputs": [scan]}}
+        r = self._analyze_with(plan, rows=5_000_000, sql="SELECT * FROM queue_student LIMIT 10")
+        self.assertFalse(is_heavy(r["level"]), r["level"])
+        scans = [f for f in r["findings"] if f["title"].startswith("Full table scan")]
+        self.assertTrue(all(f["severity"] == "warn" for f in scans))
+
+    def test_explain_timeout_is_heavy_but_syntax_error_is_not(self):
+        from . import analyzer, runner
+        from .models import is_heavy
+        for code, heavy in ((3024, True), (1064, False), (None, False)):
+            from django.core.cache import cache
+            cache.clear()
+            with patch.object(runner, "explain", side_effect=QueryError("x", code)), \
+                 patch.object(runner, "schema_version", return_value="v"):
+                level = analyzer.analyze(f"SELECT {code}", "counselqueue")["level"]
+            self.assertEqual(is_heavy(level), heavy, (code, level))
+
+    @override_settings(APPROVAL_LEVEL="choke")
+    def test_approval_level_setting(self):
+        from .models import is_heavy
+        self.assertEqual([is_heavy(lv) for lv in ("fast", "moderate", "slow", "choke", "unestimated", "unknown")],
+                         [False, False, False, True, True, False])
+
     def test_cross_join_is_choke(self):
         r = self._analyze_with(_fixture("explain_v2_cross_big"), rows=17, sql="SELECT COUNT(*) FROM a, b")
         self.assertEqual(r["level"], "choke")
@@ -429,8 +539,11 @@ class RunGateTests(TestCase):
         return self.client.post("/api/run/", json.dumps({"sql": "SELECT 1", **body}),
                                 content_type="application/json", HTTP_HOST="localhost")
 
-    def test_choke_needs_confirmation(self):
+    def test_choke_needs_confirmation_for_approvers(self):
         from . import analyzer, runner
+        self.user.groups.add(Group.objects.get(name="Approvers"))
+        self.user = User.objects.get(pk=self.user.pk)          # drop the cached permission set
+        self.client.force_login(self.user)
         choke = {"level": "choke", "label": "Will choke", "estimate": "", "findings": [], "tables": []}
         with patch.object(analyzer, "analyze", return_value=choke), \
              patch.object(runner, "run", return_value={"columns": ["x"], "rows": [[1]], "truncated": False}) as run:
@@ -577,15 +690,18 @@ class AITests(TestCase):
         r = self.client.post("/api/analyze/ai/", json.dumps({"sql": SQL}), content_type="application/json",
                              HTTP_HOST="localhost")
         self.assertEqual(r.status_code, 403)
-        from . import ai
-        q = Query.objects.create(name="q", sql="SELECT 1", owner=self.user)
+        from . import ai, analyzer
+        heavy = patch.object(analyzer, "analyze", side_effect=fake_analyze)
+        heavy.start()
+        self.addCleanup(heavy.stop)
+        q = Query.objects.create(name="q", sql="SELECT * FROM big", owner=self.user)
         self.client.force_login(self.user)
         with patch.object(ai, "review", side_effect=ai.AIError("boom")) as rev:
             self.client.post(f"/query/{q.pk}/request-approval/", HTTP_HOST="localhost")
         rev.assert_called_once()
         # Without AI permission the automatic review is skipped entirely.
         no_ai = User.objects.create_user("noai", password="pw")
-        q2 = Query.objects.create(name="q2", sql="SELECT 2", owner=no_ai)
+        q2 = Query.objects.create(name="q2", sql="SELECT * FROM big2", owner=no_ai)
         self.client.force_login(no_ai)
         with patch.object(ai, "review") as rev2:
             self.client.post(f"/query/{q2.pk}/request-approval/", HTTP_HOST="localhost")
@@ -704,3 +820,162 @@ class CacheVersionTests(TestCase):
         self.assertFalse(any(n["no_condition"] for n in nodes))
         both = dict(join, inputs=[big, dict(big, estimated_rows=5000.0)], estimated_rows=2.5e10)
         self.assertTrue(any(n["no_condition"] for n in parse_plan({"query_plan": both})["nodes"]))
+
+
+@override_settings(CACHES=LOCMEM)
+class DashboardTests(TestCase):
+    """Dashboards: drafts are private, only owners edit, heavy widgets wait for approval."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        from . import analyzer, runner
+        for target, name, kw in ((analyzer, "analyze", {"side_effect": fake_analyze}),
+                                 (runner, "run", {"return_value": dict(RESULT)})):
+            p = patch.object(target, name, **kw)
+            p.start()
+            self.addCleanup(p.stop)
+        grp = lambda u, g: (u.groups.add(Group.objects.get(name=g)), u)[1]
+        self.viewer = grp(User.objects.create_user("viewer", password="pw"), "Viewers")
+        self.owner = grp(User.objects.create_user("owner", password="pw"), "Analysts")
+        self.other = grp(User.objects.create_user("other", password="pw"), "Analysts")
+        self.light = Query.objects.create(name="Light one", sql="SELECT 1", owner=self.owner, health_level="fast")
+        self.heavy = Query.objects.create(name="Heavy one", sql="SELECT * FROM big", owner=self.owner,
+                                          health_level="choke")
+        from .models import Dashboard
+        self.board = Dashboard.objects.create(name="Ops", owner=self.owner)
+
+    def c(self, user):
+        client = Client()
+        client.force_login(user)
+        return client
+
+    def url(self, suffix=""):
+        return f"/dashboards/{self.board.pk}/{suffix}"
+
+    def post(self, user, url, data=None, **kw):
+        return self.c(user).post(url, data or {}, HTTP_HOST="localhost", **kw)
+
+    def get(self, user, url):
+        return self.c(user).get(url, HTTP_HOST="localhost")
+
+    def test_draft_is_private_until_published(self):
+        self.assertEqual(self.get(self.owner, self.url()).status_code, 200)
+        self.assertEqual(self.get(self.viewer, self.url()).status_code, 404)
+        self.assertEqual(self.get(self.other, self.url()).status_code, 404)
+        self.assertNotIn("Ops", self.get(self.viewer, "/").content.decode())
+        self.post(self.owner, self.url("publish/"), {"published": "1"})
+        self.assertEqual(self.get(self.viewer, self.url()).status_code, 200)
+        self.assertIn("Ops", self.get(self.viewer, "/").content.decode())
+
+    def test_only_owner_edits(self):
+        self.board.published = True
+        self.board.save()
+        for url, data in ((self.url("settings/"), {"name": "hacked", "auto_refresh": 0}),
+                          (self.url("publish/"), {"published": "0"}),
+                          (self.url("widgets/add/"), {"query": self.light.pk}),
+                          (self.url("delete/"), {})):
+            self.assertEqual(self.post(self.other, url, data).status_code, 403, url)
+            self.assertEqual(self.post(self.viewer, url, data).status_code, 403, url)
+        self.board.refresh_from_db()
+        self.assertEqual((self.board.name, self.board.published, self.board.widgets.count()), ("Ops", True, 0))
+        self.assertEqual(self.post(self.viewer, "/dashboards/new/", {"name": "x"}).status_code, 403)
+        self.assertEqual(self.get(self.other, self.url() + "?edit=1").status_code, 200)   # view only
+        self.assertNotIn("Add a widget", self.get(self.other, self.url() + "?edit=1").content.decode())
+
+    def test_widget_ids_are_scoped_to_their_dashboard(self):
+        from .models import Dashboard
+        mine = Dashboard.objects.create(name="Mine", owner=self.other)
+        from . import dashboards
+        victim = dashboards.add_widget(self.board, self.light)
+        # 'other' owns 'mine', but the widget belongs to the owner's board.
+        r = self.post(self.other, f"/dashboards/{mine.pk}/widgets/{victim.pk}/remove/")
+        self.assertEqual(r.status_code, 404)
+        r = self.post(self.other, f"/dashboards/{mine.pk}/widgets/{victim.pk}/", {f"w{victim.pk}-width": 6})
+        self.assertEqual(r.status_code, 404)
+        self.assertTrue(self.board.widgets.filter(pk=victim.pk).exists())
+
+    def test_add_edit_reorder_remove(self):
+        self.post(self.owner, self.url("widgets/add/"), {"query": self.light.pk, "width": 6})
+        self.post(self.owner, self.url("widgets/add/"), {"query": self.heavy.pk})
+        a, b = self.board.widgets.all()
+        self.assertEqual((a.width, b.width), (6, 3))
+        self.post(self.owner, self.url(f"widgets/{a.pk}/"), {f"w{a.pk}-title": "Renamed", f"w{a.pk}-chart": "bar",
+                                                             f"w{a.pk}-width": 2})
+        a.refresh_from_db()
+        self.assertEqual((a.display_title, a.display_chart, a.width), ("Renamed", "bar", 2))
+        r = self.c(self.owner).post(self.url("reorder/"), json.dumps({"order": [b.pk, a.pk, 999999]}),
+                                    content_type="application/json", HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([w.pk for w in self.board.widgets.all()], [b.pk, a.pk])
+        self.post(self.owner, self.url(f"widgets/{a.pk}/remove/"))
+        self.assertEqual(self.board.widgets.count(), 1)
+        self.assertTrue(Query.objects.filter(pk=self.light.pk).exists())      # query itself kept
+
+    def test_bad_input_is_a_friendly_error_not_a_500(self):
+        for data in ({"query": "abc"}, {"query": self.light.pk, "width": "huge"}, {"query": ""}, {}):
+            self.assertEqual(self.post(self.owner, self.url("widgets/add/"), data).status_code, 302, data)
+        self.assertEqual(self.board.widgets.get().width, 3)                  # 'huge' fell back to medium
+        for body in ("[1,2]", '"x"', "{bad json", '{"order": "1,2"}', '{"order": [1, "x"]}'):
+            r = self.c(self.owner).post(self.url("reorder/"), body, content_type="application/json",
+                                        HTTP_HOST="localhost")
+            self.assertEqual(r.status_code, 400, body)
+        r = self.post(self.owner, f"/query/{self.light.pk}/add-to-dashboard/", {"dashboard": "nope", "width": "x"})
+        self.assertEqual(r.status_code, 302)
+        r = self.c(self.owner).post("/api/run/", "{bad", content_type="application/json", HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 400)
+
+    def test_add_to_new_dashboard_from_query_editor(self):
+        r = self.post(self.owner, f"/query/{self.light.pk}/add-to-dashboard/",
+                      {"dashboard": "new", "new_name": "Fresh board", "width": 4})
+        self.assertEqual(r.status_code, 302)
+        from .models import Dashboard
+        fresh = Dashboard.objects.get(name="Fresh board")
+        self.assertEqual((fresh.owner, fresh.published, fresh.widgets.get().width), (self.owner, False, 4))
+        # can't add to someone else's dashboard
+        self.post(self.other, f"/query/{self.light.pk}/add-to-dashboard/", {"dashboard": fresh.pk})
+        self.assertEqual(fresh.widgets.count(), 1)
+        self.assertEqual(self.post(self.viewer, f"/query/{self.light.pk}/add-to-dashboard/",
+                                   {"dashboard": "new", "new_name": "v"}).status_code, 403)
+
+    def test_viewer_sees_light_widget_and_heavy_placeholder(self):
+        from . import dashboards
+        dashboards.add_widget(self.board, self.light)
+        dashboards.add_widget(self.board, self.heavy)
+        self.board.published = True
+        self.board.save()
+        page = self.get(self.viewer, self.url()).content.decode()
+        self.assertIn("Light one", page)
+        self.assertIn("waiting for approval", page)
+        self.assertEqual(self.get(self.viewer, f"/api/query/{self.light.pk}/").status_code, 200)
+        self.assertEqual(self.get(self.viewer, f"/api/query/{self.heavy.pk}/").status_code, 409)
+
+    def test_delete_dashboard_keeps_queries(self):
+        from . import dashboards
+        dashboards.add_widget(self.board, self.light)
+        self.post(self.owner, self.url("delete/"))
+        from .models import Dashboard, Widget
+        self.assertFalse(Dashboard.objects.filter(pk=self.board.pk).exists())
+        self.assertEqual(Widget.objects.count(), 0)
+        self.assertTrue(Query.objects.filter(pk=self.light.pk).exists())
+
+    def test_refresh_is_throttled(self):
+        from . import runner
+        self.get(self.viewer, f"/api/query/{self.light.pk}/?refresh=1")
+        self.get(self.viewer, f"/api/query/{self.light.pk}/?refresh=1")
+        self.assertEqual(runner.run.call_count, 1)        # second forced refresh served from cache
+
+
+class EditorFormTests(TestCase):
+    def test_sql_box_has_no_hidden_required_check(self):
+        """The SQL textarea sits behind the code editor; a browser 'required' check on it would
+        silently block the Save button. The server reports the empty field instead."""
+        from .views import QueryForm
+        self.assertNotIn("required", str(QueryForm()["sql"]))
+        user = User.objects.create_user("an", password="pw")
+        user.groups.add(Group.objects.get(name="Analysts"))
+        self.client.force_login(user)
+        r = self.client.post("/query/new/", {"name": "x", "sql": "", "chart": "table"}, HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, "This field is required")
+        self.assertFalse(Query.objects.filter(name="x").exists())

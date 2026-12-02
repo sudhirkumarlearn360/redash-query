@@ -1,13 +1,13 @@
 from django.contrib import admin
 
 from . import approvals
-from .models import Query, QueryAnalysis, QueryReview, QueryRun
+from .models import Dashboard, Query, QueryAnalysis, QueryReview, QueryRun, Widget
 
 
 @admin.register(Query)
 class QueryAdmin(admin.ModelAdmin):
-    list_display = ["name", "owner", "status", "approved_by", "on_dashboard", "updated"]
-    list_filter = ["status", "on_dashboard"]
+    list_display = ["name", "owner", "status", "approved_by", "updated"]
+    list_filter = ["status"]
     # Approval state changes only through the approval workflow (maker-checker), never by hand.
     readonly_fields = ["status", "approved_hash", "approved_by", "approved_at", "review_note"]
 
@@ -42,3 +42,17 @@ class QueryReviewAdmin(admin.ModelAdmin):
 
 admin.site.register(QueryRun, list_display=["created", "user", "database", "ok", "rows", "duration_ms"])
 admin.site.register(QueryAnalysis, list_display=["created", "source", "model", "database", "user"])
+
+
+class WidgetInline(admin.TabularInline):
+    model = Widget
+    extra = 0
+    raw_id_fields = ["query"]
+
+
+@admin.register(Dashboard)
+class DashboardAdmin(admin.ModelAdmin):
+    list_display = ["name", "owner", "published", "updated"]
+    list_filter = ["published"]
+    search_fields = ["name", "description"]
+    inlines = [WidgetInline]

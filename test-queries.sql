@@ -1,6 +1,8 @@
 -- Test queries for Simple Dash, database: counselqueue
 -- Put the cursor inside one query and press Cmd/Ctrl+Enter: only that statement runs.
 -- "Expected" is what the health check should say. Click 🩺 Check health to see it without running.
+-- Approval: only HEAVY queries (Slow / Will choke, APPROVAL_LEVEL in .env) need an approver's OK to run.
+-- Queries 1-9 run straight away for any Analyst; 10 and 11 need approval (approvers: "Run anyway").
 
 
 -- 1) FAST: primary-key range. Uses the PRIMARY index, reads about 100 rows.
@@ -102,7 +104,8 @@ ORDER BY s.queue_at;
 
 
 -- 10) WILL CHOKE: non-equi self-join on an unindexed column (~195k x 195k = 3.8 billion row pairs).
---     Expected: "Will choke" + Run anyway / Cancel. Press CANCEL. Running it would hit the 30 s timeout.
+--     Expected: "Will choke" -> Analyst: "needs approval" (save + Request approval).
+--     Approver: Run anyway / Cancel. Press CANCEL: running it would hit the 30 s timeout.
 SELECT a.id, COUNT(b.id) AS created_same_minute
 FROM dummy_100k a
 JOIN dummy_100k b
@@ -113,7 +116,8 @@ ORDER BY created_same_minute DESC
 LIMIT 20;
 
 
--- 11) WILL CHOKE: accidental cross join (forgot the ON). Expected: "Will choke" + "Join without an equality condition", ~3.8 billion row pairs.
+-- 11) WILL CHOKE: accidental cross join (forgot the ON). Expected: "Will choke" + "Join without an equality
+--     condition", ~3.8 billion row pairs -> needs approval before it can run.
 SELECT COUNT(*)
 FROM dummy_100k a, dummy_100k b
 WHERE a.dummy_status = 1;

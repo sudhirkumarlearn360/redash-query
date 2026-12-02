@@ -1,12 +1,30 @@
 import hashlib
+import re
 
 from django.conf import settings
 from django.db import models
 
+LEVELS = ["fast", "moderate", "slow", "choke"]
+UNESTIMATED = "unestimated"      # EXPLAIN itself took too long: treated as heavy
+
+
+def normalize_sql(sql):
+    """Ignore surrounding whitespace and trailing semicolons: 'SELECT 1;' is 'SELECT 1'."""
+    return re.sub(r"[\s;]+$", "", (sql or "").strip())
+
 
 def fingerprint(database, sql):
     """Identity of 'this SQL on this database'. Approval is tied to it."""
-    return hashlib.sha256(f"{database or ''}\n{(sql or '').strip()}".encode()).hexdigest()
+    return hashlib.sha256(f"{database or ''}\n{normalize_sql(sql)}".encode()).hexdigest()
+
+
+def is_heavy(level):
+    """Heavy queries need approval before they run (APPROVAL_LEVEL: slow or choke)."""
+    if level == UNESTIMATED:
+        return True
+    if level not in LEVELS:
+        return False
+    return LEVELS.index(level) >= LEVELS.index(getattr(settings, "APPROVAL_LEVEL", "slow"))
 
 
 class Query(models.Model):
@@ -31,6 +49,8 @@ class Query(models.Model):
                                     on_delete=models.SET_NULL, related_name="approved_queries")
     approved_at = models.DateTimeField(null=True, blank=True)
     review_note = models.TextField(blank=True)
+    health_level = models.CharField(max_length=12, blank=True, help_text="Last health check result")
+    health_checked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ["position", "id"]
@@ -52,6 +72,32 @@ class Query(models.Model):
     def is_approved(self):
         """Approved AND the SQL/database are exactly what was approved."""
         return self.status == self.APPROVED and self.approved_hash == self.fingerprint
+
+    @property
+    def health_label(self):
+        return {"fast": "Fast", "moderate": "Moderate", "slow": "Slow", "choke": "Will choke",
+                UNESTIMATED: "Can't estimate"}.get(self.health_level, "Not checked")
+
+    @property
+    def heavy(self):
+        return is_heavy(self.health_level)
+
+    @property
+    def blocked(self):
+        """Heavy and not approved: nobody runs it from dashboards until an approver says yes."""
+        return self.heavy and not self.is_approved
+
+    @property
+    def approval_state(self):
+        """(css class, label) for badges. Approval only matters for heavy queries."""
+        if not self.health_level:
+            return "draft", "Not checked yet"
+        if not self.heavy:
+            return "free", "No approval needed"
+        if self.is_approved:
+            return "approved", "Approved"
+        return {self.PENDING: ("pending", "Pending approval"),
+                self.REJECTED: ("rejected", "Rejected")}.get(self.status, ("needs", "Needs approval"))
 
 
 class QueryReview(models.Model):
@@ -101,7 +147,66 @@ class QueryRun(models.Model):
     rows = models.PositiveIntegerField(default=0)
     duration_ms = models.PositiveIntegerField(default=0)
     error = models.TextField(blank=True)
+    override = models.BooleanField(default=False, help_text="Approver ran a heavy query without approval")
     created = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         ordering = ["-created"]
+
+
+class Dashboard(models.Model):
+    """A named page of widgets. Drafts are visible to their owner only until published."""
+
+    REFRESH = [(0, "Off"), (300, "Every 5 min"), (900, "Every 15 min"), (3600, "Every hour")]
+
+    name = models.CharField(max_length=200)
+    description = models.CharField(max_length=500, blank=True)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="dashboards")
+    published = models.BooleanField(default=False, help_text="Visible to everyone. Drafts: owner only.")
+    auto_refresh = models.PositiveIntegerField(choices=REFRESH, default=0)
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name", "id"]
+
+    def __str__(self):
+        return self.name
+
+
+class Widget(models.Model):
+    """One saved query shown on a dashboard. Chart settings default to the query's own."""
+
+    WIDTHS = [(2, "Small (⅓)"), (3, "Medium (½)"), (4, "Large (⅔)"), (6, "Full width")]
+
+    dashboard = models.ForeignKey(Dashboard, on_delete=models.CASCADE, related_name="widgets")
+    query = models.ForeignKey(Query, on_delete=models.CASCADE, related_name="widgets")
+    title = models.CharField(max_length=200, blank=True, help_text="Blank: the query's name")
+    chart = models.CharField(max_length=10, choices=Query.CHARTS, blank=True, help_text="Blank: the query's chart")
+    x_col = models.CharField(max_length=100, blank=True)
+    y_col = models.CharField(max_length=100, blank=True)
+    width = models.PositiveSmallIntegerField(choices=WIDTHS, default=3)
+    position = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        ordering = ["position", "id"]
+
+    def __str__(self):
+        return self.display_title
+
+    @property
+    def display_title(self):
+        return self.title or self.query.name
+
+    @property
+    def display_chart(self):
+        return self.chart or self.query.chart
+
+    @property
+    def display_x(self):
+        return self.x_col or self.query.x_col
+
+    @property
+    def display_y(self):
+        return self.y_col or self.query.y_col

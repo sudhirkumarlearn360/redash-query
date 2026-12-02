@@ -10,18 +10,18 @@ from django.conf import settings
 from django.core.cache import cache
 
 from . import runner
-from .models import QueryRun, fingerprint
+from .models import LEVELS, UNESTIMATED, QueryRun, fingerprint, is_heavy  # noqa: F401 (is_heavy re-exported)
 
-LEVELS = ["fast", "moderate", "slow", "choke"]
 LABELS = {
     "fast": ("Fast", "should finish in under a second"),
     "moderate": ("Moderate", "may take a few seconds"),
     "slow": ("Slow", "may take tens of seconds or more"),
     "choke": ("Will choke", "likely to hit the time limit and put heavy load on the database"),
+    UNESTIMATED: ("Can't estimate", "MySQL took too long just to plan it, so it is treated as heavy"),
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 2   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 3   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -72,7 +72,9 @@ def _walk_v2(node, nodes, parent=None):
     produced = rows or results[-1][1]
     if access == "limit" and not _has_blocking(node):
         e, p = results[0]
-        examined = min(examined, float(node.get("limit", 0)) * e / max(p, 1))   # stops early
+        stopped = float(node.get("limit", 0)) * e / max(p, 1)                    # stops early
+        if stopped < examined:
+            examined, entry["early_stop"] = stopped, True
     return examined, produced
 
 
@@ -130,13 +132,16 @@ def parse_plan(plan, masked_sql=""):
     if "query_plan" in plan:                                 # v2
         examined, _ = _walk_v2(plan["query_plan"], nodes)
         return {"format": "v2", "examined": examined, "nodes": nodes,
+                "early_stop": any(n.get("early_stop") for n in nodes),
                 "sort": any(n["access"] == "sort" for n in nodes),
                 "temp": any("temporary" in n["op"].lower() for n in nodes)}
-    flags = {"sort": False, "temp": False}                   # v1
+    flags = {"sort": False, "temp": False, "early_stop": False}   # v1
     examined = _walk_v1(plan.get("query_block", plan), nodes, flags)
     m = re.search(r"\blimit\s+(\d+)\s*$", masked_sql.strip(), re.I)
     if m and not re.search(r"\b(order|group)\s+by\b|\bdistinct\b", masked_sql, re.I) and not flags["sort"]:
-        examined = min(examined, float(m.group(1)) * 10)     # no sort: MySQL stops near the LIMIT
+        stopped = float(m.group(1)) * 10                     # no sort: MySQL stops near the LIMIT
+        if stopped < examined:
+            examined, flags["early_stop"] = stopped, True
     return {"format": "v1", "examined": examined, "nodes": nodes, **flags}
 
 
@@ -205,6 +210,10 @@ def _analyze(sql, database):
     try:
         plan, checked = runner.explain(sql, database)
     except runner.QueryError as e:
+        if e.code == runner.ER_QUERY_TIMEOUT:      # even planning is too slow: don't guess "fast"
+            label, estimate = LABELS[UNESTIMATED]
+            return {"level": UNESTIMATED, "label": label, "estimate": estimate, "findings": [], "tables": []}
+        # Syntax errors etc.: not heavy; running it shows MySQL's real error message.
         return {"level": "unknown", "label": "Can't check", "estimate": str(e), "findings": [], "tables": []}
     if plan is None:
         return {"level": "fast", "label": "Fast", "estimate": "metadata statement", "findings": [], "tables": []}
@@ -226,7 +235,9 @@ def _analyze(sql, database):
             tables.append({**facts, "schema": schema})
         rows = facts["rows"] if facts else n["rows"]
         if n["access"] == "full_scan" and rows >= SMALL_TABLE:
-            sev = "danger" if rows >= settings.HEALTH_WARN_ROWS or n["inner_of_loop"] else "warn"
+            # A LIMIT that lets MySQL stop early makes a big-table scan cheap: warn, don't block.
+            big = rows >= settings.HEALTH_WARN_ROWS and not parsed["early_stop"]
+            sev = "danger" if big or n["inner_of_loop"] else "warn"
             cols = [c.split(".")[-1].strip("`") for c in n["filter_cols"]]
             existing = {ix["columns"][0] for ix in (facts or {}).get("indexes", [])}
             new_cols = [c for c in dict.fromkeys(cols) if c not in existing][:3]

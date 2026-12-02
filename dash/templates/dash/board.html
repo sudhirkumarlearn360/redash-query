@@ -1,0 +1,233 @@
+{% extends "dash/base.html" %}
+{% block title %}{{ board.name }}{% endblock %}
+{% block head %}
+<style>
+.bhead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.bhead h2{margin:0;font-size:22px}.bhead .desc{color:var(--muted);margin-top:2px}
+.bhead .tools{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+a.btn,button.btn2{display:inline-block;padding:7px 12px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;cursor:pointer}
+a.btn:hover,button.btn2:hover{border-color:var(--accent);color:var(--accent)}
+a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--card)}
+.board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px}
+.w-2{grid-column:span 2}.w-3{grid-column:span 3}.w-4{grid-column:span 4}.w-6{grid-column:span 6}
+@media(max-width:1000px){.w-2{grid-column:span 3}.w-4{grid-column:span 6}}
+@media(max-width:700px){.board>*{grid-column:span 6}}
+.widget{display:flex;flex-direction:column;min-height:180px}
+.widget .out{flex:1;overflow:auto;max-height:420px}
+.widget .num{font-size:42px;font-weight:700;padding:10px 0}
+.widget .tools{display:flex;gap:6px;align-items:center;white-space:nowrap}
+.widget .tools a{color:var(--muted)}.widget .tools a:hover{color:var(--accent)}
+.widget.pending{border-style:dashed}
+.handle{cursor:grab;color:var(--muted);user-select:none;padding:0 4px}
+.widget.dragging{opacity:.4}.widget.drop{outline:2px dashed var(--accent);outline-offset:3px}
+.editbar{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin-bottom:16px}
+@media(max-width:900px){.editbar{grid-template-columns:1fr}}
+.frow{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end}
+.wset{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
+.wset summary{cursor:pointer;color:var(--accent);font-size:13px}
+.wact{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.danger{color:var(--bad)!important;border-color:var(--border)}
+.empty{padding:30px;text-align:center;color:var(--muted)}
+</style>
+{% endblock %}
+{% block content %}
+<div class="bhead">
+  <div>
+    <h2>{{ board.name }}
+      {% if board.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft" title="Only you can see this dashboard">Draft · only you</span>{% endif %}
+    </h2>
+    {% if board.description %}<div class="desc">{{ board.description }}</div>{% endif %}
+    <div class="muted">by {{ board.owner.username|default:"—" }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
+  </div>
+  <div class="tools">
+    {% if widgets %}<button type="button" class="btn2" id="refreshAll" title="Run every widget's query again">↻ Refresh all</button>{% endif %}
+    {% if can_edit %}
+      {% if editing %}<a class="btn primary" href="{% url 'board' board.pk %}">✓ Done editing</a>
+      {% else %}<a class="btn" href="?edit=1">✎ Edit</a>{% endif %}
+      <form method="post" action="{% url 'board_publish' board.pk %}" style="margin:0">{% csrf_token %}
+        <input type="hidden" name="editing" value="{{ editing|yesno:'1,0' }}">
+        {% if board.published %}<button class="btn2" name="published" value="0" title="Hide from everyone but you">Unpublish</button>
+        {% else %}<button name="published" value="1" title="Let everyone open this dashboard">Publish</button>{% endif %}
+      </form>
+    {% endif %}
+  </div>
+</div>
+
+{% if editing %}
+<div class="editbar">
+  <div class="card">
+    <h3><span>＋ Add a widget</span></h3>
+    {% if addable %}
+    <form method="post" action="{% url 'widget_add' board.pk %}" class="frow">{% csrf_token %}
+      <div style="grid-column:span 2"><label>Saved query</label>
+        <select name="query" required>
+          <option value="">— choose a query —</option>
+          <optgroup label="My queries">
+            {% for q in addable %}{% if q.owner_id == request.user.id %}<option value="{{ q.pk }}">{{ q.name }}{% if q.blocked %} (heavy · needs approval){% endif %}</option>{% endif %}{% endfor %}
+          </optgroup>
+          <optgroup label="Other people's queries">
+            {% for q in addable %}{% if q.owner_id != request.user.id %}<option value="{{ q.pk }}">{{ q.name }} · {{ q.owner.username|default:"—" }}{% if q.blocked %} (heavy · needs approval){% endif %}</option>{% endif %}{% endfor %}
+          </optgroup>
+        </select></div>
+      <div><label>Size</label><select name="width">{% for v, l in widths %}<option value="{{ v }}"{% if v == 3 %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
+      <div><button>Add widget</button></div>
+    </form>
+    <div class="hint muted" style="margin-top:6px">Not listed? <a href="{% url 'new' %}">Write a new query</a> and save it. You can also add a query from its editor with <b>Add to dashboard</b>.</div>
+    {% else %}
+    <p class="muted">You have no saved queries yet. <a href="{% url 'new' %}">Write one</a>, save it, then add it here.</p>
+    {% endif %}
+  </div>
+  <div class="card">
+    <h3><span>Dashboard settings</span></h3>
+    <form method="post" action="{% url 'board_update' board.pk %}">{% csrf_token %}
+      <label>Name</label>{{ form.name }}
+      <label>Description</label>{{ form.description }}
+      <label>Auto-refresh</label>{{ form.auto_refresh }}
+      <div class="wact"><button>Save settings</button></div>
+    </form>
+    <form method="post" action="{% url 'board_delete' board.pk %}" class="wact" onsubmit="return confirm('Delete this dashboard? Its queries are kept.')">{% csrf_token %}
+      <button class="btn2 danger">Delete dashboard</button>
+    </form>
+  </div>
+</div>
+{% endif %}
+
+<div class="board" id="board">
+{% for w, ok, wf in widgets %}
+  <div class="card widget w-{{ w.width }}{% if not ok %} pending{% endif %}" id="w{{ w.pk }}" data-id="{{ w.pk }}"{% if w.query.heavy %} data-heavy="1"{% endif %}>
+    <h3>
+      <span>{% if editing %}<span class="handle" title="Drag to move">⠿</span>{% endif %}{{ w.display_title }}</span>
+      <span class="tools muted">
+        {% if ok %}<span class="age"></span> · <a href="#" class="refresh" title="Run again now">↻</a> · {% endif %}
+        <a href="{% url 'edit' w.query_id %}" title="Open the query">query ↗</a>
+      </span>
+    </h3>
+    {% if ok %}
+      <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}"><span class="muted">Loading…</span></div>
+    {% else %}
+      <div class="out empty">⏳ Heavy query ({{ w.query.health_label }}) — waiting for approval.<br>
+        It shows results once an approver approves “{{ w.query.name }}”.{% if w.query.status == "pending" %} (Approval requested.){% endif %}</div>
+    {% endif %}
+    {% if editing %}
+    <details class="wset"{% if wf.errors %} open{% endif %}>
+      <summary>⚙ Widget settings</summary>
+      <form method="post" action="{% url 'widget_update' board.pk w.pk %}">{% csrf_token %}
+        <div class="frow">
+          <div><label>Title</label>{{ wf.title }}</div>
+          <div><label>Chart</label>{{ wf.chart }}</div>
+          <div><label>X / label</label>{{ wf.x_col }}</div>
+          <div><label>Y / value</label>{{ wf.y_col }}</div>
+          <div><label>Size</label>{{ wf.width }}</div>
+        </div>
+        <div class="wact"><button>Save widget</button></div>
+      </form>
+    </details>
+    <div class="wact">
+      <button type="button" class="btn2 move" data-dir="-1" title="Move earlier">◀</button>
+      <button type="button" class="btn2 move" data-dir="1" title="Move later">▶</button>
+      <form method="post" action="{% url 'widget_remove' board.pk w.pk %}" style="margin:0" onsubmit="return confirm('Remove this widget? The query is kept.')">{% csrf_token %}
+        <button class="btn2 danger">Remove</button>
+      </form>
+    </div>
+    {% endif %}
+  </div>
+{% empty %}
+  <div class="card empty w-6">
+    {% if editing %}This dashboard is empty. Add your first widget above.
+    {% elif can_edit %}This dashboard is empty. <a href="?edit=1">Edit it</a> to add widgets.
+    {% else %}Nothing to show yet.{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% endblock %}
+
+{% block js %}
+<script>
+function ago(iso) {
+  const s = Math.round((Date.now() - new Date(iso)) / 1000);
+  return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
+}
+const EDITING = {{ editing|yesno:"true,false" }};
+// Missing X/Y columns: tell editors instead of silently charting other columns.
+function columnNote(el, d) {
+  if (!EDITING || d.error || !d.columns) return;
+  const missing = [el.dataset.x, el.dataset.y].filter(c => c && !d.columns.includes(c));
+  if (missing.length) el.insertAdjacentHTML("afterbegin", `<div class="err">Column ${missing.map(c => "“" + esc(c) + "”").join(", ")} isn't in the result — fix it in ⚙ Widget settings.</div>`);
+}
+function load(card, refresh) {
+  const el = card.querySelector(".out[data-url]"), age = card.querySelector(".age");
+  if (!el) return Promise.resolve();
+  age.textContent = "loading…";
+  return fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json()).then(d => {
+    if (d.needs_approval) {                      // became heavy since the page was built
+      card.classList.add("pending");
+      el.innerHTML = `<div class="empty">⏳ ${esc(d.error)}</div>`; age.textContent = ""; return;
+    }
+    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10});
+    columnNote(el, d);
+    age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
+  }).catch(e => { render(el, {error: "Couldn't load: " + String(e)}); age.textContent = ""; });
+}
+// At most 4 widgets load at once, so a big dashboard doesn't fire every query together.
+function loadMany(list, refresh) {
+  const queue = [...list]; let active = 0;
+  return new Promise(done => {
+    const next = () => {
+      if (!queue.length && !active) return done();
+      while (active < 4 && queue.length) {
+        active++; load(queue.shift(), refresh).finally(() => { active--; next(); });
+      }
+    };
+    next();
+  });
+}
+const cards = () => [...document.querySelectorAll(".widget")];
+loadMany(cards(), false);
+cards().forEach(card => {
+  const r = card.querySelector(".refresh");
+  if (r) r.onclick = e => { e.preventDefault(); load(card, true); };
+});
+const all = document.getElementById("refreshAll");
+if (all) all.onclick = async () => {
+  all.disabled = true;
+  try { await loadMany(cards(), true); } finally { all.disabled = false; }
+};
+{% if board.auto_refresh %}
+// Uses the shared result cache, so many open tabs don't multiply the load on MySQL.
+// Heavy (approved) widgets are skipped: they refresh only with a manual ↻.
+setInterval(() => { if (!document.hidden) loadMany(cards().filter(c => !c.dataset.heavy), false); }, {{ board.auto_refresh }} * 1000);
+{% endif %}
+
+{% if editing %}
+// ---- reorder: ◀ ▶ buttons, or drag by the ⠿ handle. Order is saved right away.
+const boardEl = document.getElementById("board");
+function saveOrder() {
+  return fetch("{% url 'board_reorder' board.pk %}", {method: "POST",
+    headers: {"Content-Type": "application/json", "X-CSRFToken": CSRF},
+    body: JSON.stringify({order: cards().map(c => +c.dataset.id)})})
+    .then(r => { if (!r.ok) alert("Couldn't save the new order. Reload and try again."); });
+}
+boardEl.addEventListener("click", e => {
+  const b = e.target.closest(".move"); if (!b) return;
+  const card = b.closest(".widget"), list = cards(), i = list.indexOf(card), j = i + (+b.dataset.dir);
+  if (j < 0 || j >= list.length) return;
+  if (+b.dataset.dir < 0) boardEl.insertBefore(card, list[j]); else boardEl.insertBefore(list[j], card);
+  saveOrder(); card.scrollIntoView({block: "nearest"});
+});
+let dragged = null;
+boardEl.addEventListener("mousedown", e => { const c = e.target.closest(".widget"); if (c) c.draggable = !!e.target.closest(".handle"); });
+boardEl.addEventListener("dragstart", e => { dragged = e.target.closest(".widget"); dragged.classList.add("dragging"); e.dataTransfer.effectAllowed = "move"; });
+boardEl.addEventListener("dragover", e => {
+  const over = e.target.closest(".widget"); if (!dragged || !over || over === dragged) return;
+  e.preventDefault(); cards().forEach(c => c.classList.toggle("drop", c === over));
+});
+boardEl.addEventListener("drop", e => {
+  const over = e.target.closest(".widget"); if (!dragged || !over || over === dragged) return;
+  e.preventDefault();
+  const list = cards(); boardEl.insertBefore(dragged, list.indexOf(dragged) < list.indexOf(over) ? over.nextSibling : over);
+  saveOrder();
+});
+boardEl.addEventListener("dragend", () => { cards().forEach(c => { c.classList.remove("drop", "dragging"); c.draggable = false; }); dragged = null; });
+{% endif %}
+</script>
+{% endblock %}

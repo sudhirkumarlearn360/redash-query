@@ -7,26 +7,54 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.utils import timezone
 from django.core.paginator import Paginator
-from django.db.models import Q
+from django.db.models import Count, Q
+from django.urls import reverse
 from django.contrib import messages
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import ai, analyzer, approvals, runner
-from .models import Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
+from . import ai, analyzer, approvals, dashboards, runner
+from .models import LEVELS, UNESTIMATED, Dashboard, Query, QueryAnalysis, QueryReview, QueryRun, Widget, \
+    fingerprint, is_heavy
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
+HEAVY_LEVELS = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
+APPROVAL_FILTERS = [("", "Any"), ("needs", "Needs approval"), ("pending", "Pending"), ("approved", "Approved"),
+                    ("rejected", "Rejected"), ("free", "No approval needed")]
+
+
+def _json_body(request):
+    """Request JSON as a dict, or None when it isn't valid JSON object."""
+    try:
+        body = json.loads(request.body or "{}")
+    except (ValueError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def _int(value, default=None):
+    """Lenient int for form/JSON input: bad values become `default` instead of a 500."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
 
 
 class QueryForm(forms.ModelForm):
     class Meta:
         model = Query
-        fields = ["name", "database", "sql", "chart", "x_col", "y_col", "on_dashboard", "position"]
+        fields = ["name", "database", "sql", "chart", "x_col", "y_col"]
         widgets = {
             "sql": forms.Textarea(attrs={"rows": 10, "spellcheck": "false"}),
             "database": forms.HiddenInput(),
         }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # No browser 'required' check on SQL: the textarea is hidden behind the code editor, and a
+        # failed check on a hidden field silently blocks Save. The server validates it instead.
+        self.fields["sql"].widget.use_required_attribute = lambda initial: False
 
     def clean_sql(self):
         try:
@@ -70,27 +98,238 @@ def schema(request, db):
     return _result(runner.schema, db, refresh)
 
 
+class DashboardForm(forms.ModelForm):
+    class Meta:
+        model = Dashboard
+        fields = ["name", "description", "auto_refresh"]
+
+
+class WidgetForm(forms.ModelForm):
+    class Meta:
+        model = Widget
+        fields = ["title", "chart", "x_col", "y_col", "width"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        q = self.instance.query
+        self.fields["chart"].choices = [("", f"Query default ({q.get_chart_display()})")] + Query.CHARTS
+        for name, default in (("title", q.name), ("x_col", q.x_col), ("y_col", q.y_col)):
+            self.fields[name].widget.attrs["placeholder"] = default or "query default"
+
+
+# ---------------------------------------------------------------- dashboards
 @login_required
-def dashboard(request):
-    qs = Query.objects.filter(on_dashboard=True, status=Query.APPROVED).select_related("approved_by")
-    return render(request, "dash/dashboard.html", {"queries": [q for q in qs if q.is_approved]})
+def dashboard_list(request):
+    scope, qs = _scope(request, dashboards.visible(request.user), "owner")
+    search = request.GET.get("q", "").strip()
+    if search:
+        qs = qs.filter(Q(name__icontains=search) | Q(description__icontains=search))
+    page = Paginator(qs.annotate(n_widgets=Count("widgets")).order_by("-published", "name"), 48) \
+        .get_page(request.GET.get("page"))
+    return render(request, "dash/dashboards.html", {
+        "page": page, "scope": scope, "scopes": SCOPES, "search": search,
+        "can_create": dashboards.can_create(request.user)})
+
+
+@login_required
+@require_POST
+def dashboard_new(request):
+    if not dashboards.can_create(request.user):
+        return HttpResponseForbidden("You need Analyst rights to create dashboards.")
+    name = request.POST.get("name", "").strip()[:200] or "Untitled dashboard"
+    board = Dashboard.objects.create(name=name, owner=request.user)
+    messages.success(request, f"Created “{board.name}”. Add widgets, then publish it so others can see it.")
+    return redirect(f"{reverse('board', args=[board.pk])}?edit=1")
+
+
+def _board(request, pk, edit=False):
+    """The dashboard if this user may see it (and edit it, when edit=True); else None."""
+    board = get_object_or_404(dashboards.visible(request.user), pk=pk)
+    if edit and not dashboards.can_edit(request.user, board):
+        return None
+    return board
+
+
+@login_required
+def board(request, pk):
+    board = _board(request, pk)
+    can_edit = dashboards.can_edit(request.user, board)
+    editing = can_edit and request.GET.get("edit") == "1"
+    widgets = dashboards.widgets_for(request.user, board, editing)
+    return render(request, "dash/board.html", {
+        "board": board, "can_edit": can_edit, "editing": editing,
+        "widgets": [(w, ok, WidgetForm(instance=w, prefix=f"w{w.pk}") if editing else None) for w, ok in widgets],
+        "form": DashboardForm(instance=board) if editing else None,
+        "addable": dashboards.addable_queries(request.user) if editing else [],
+        "widths": Widget.WIDTHS, "charts": Query.CHARTS,
+    })
+
+
+def _back(board, editing=True):
+    return redirect(f"{reverse('board', args=[board.pk])}{'?edit=1' if editing else ''}")
+
+
+@login_required
+@require_POST
+def board_update(request, pk):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can change this dashboard.")
+    form = DashboardForm(request.POST, instance=board)
+    if form.is_valid():
+        form.save()
+        messages.success(request, "Dashboard settings saved.")
+    else:
+        messages.error(request, "Couldn't save: " + "; ".join(e for errs in form.errors.values() for e in errs))
+    return _back(board)
+
+
+@login_required
+@require_POST
+def board_publish(request, pk):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can publish this dashboard.")
+    board.published = request.POST.get("published") == "1"
+    board.save(update_fields=["published", "updated"])
+    if board.published:
+        blocked = [w for w in board.widgets.select_related("query") if w.query.blocked]
+        messages.success(request, "Published: everyone can open this dashboard now." + (
+            f" {len(blocked)} heavy widget(s) wait for approval before they show results." if blocked else ""))
+    else:
+        messages.info(request, "Back to draft: only you can see this dashboard.")
+    return _back(board, editing=request.POST.get("editing") == "1")
+
+
+@login_required
+@require_POST
+def board_delete(request, pk):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can delete this dashboard.")
+    name = board.name
+    board.delete()
+    messages.success(request, f"Deleted dashboard “{name}”. Its queries were not deleted.")
+    return redirect("dashboards")
+
+
+@login_required
+@require_POST
+def widget_add(request, pk):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can change this dashboard.")
+    query = Query.objects.filter(pk=_int(request.POST.get("query"), 0)).first()
+    if query is None:
+        messages.error(request, "Pick a saved query.")
+        return _back(board)
+    width = _int(request.POST.get("width"), 3)
+    dashboards.add_widget(board, query, width if width in dict(Widget.WIDTHS) else 3)
+    messages.success(request, f"Added “{query.name}”." + (" It is a heavy query: it shows results once an "
+                                                         "approver approves it." if query.blocked else ""))
+    return _back(board)
+
+
+def _widget(request, pk, wid):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return None, None
+    return board, get_object_or_404(Widget, pk=wid, dashboard=board)   # widget must belong to this board
+
+
+@login_required
+@require_POST
+def widget_update(request, pk, wid):
+    board, widget = _widget(request, pk, wid)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can change this dashboard.")
+    form = WidgetForm(request.POST, instance=widget, prefix=f"w{widget.pk}")
+    if form.is_valid():
+        form.save()
+        board.save(update_fields=["updated"])
+        messages.success(request, f"Saved “{widget.display_title}”.")
+    else:
+        messages.error(request, "Couldn't save the widget.")
+    return redirect(f"{reverse('board', args=[board.pk])}?edit=1#w{widget.pk}")
+
+
+@login_required
+@require_POST
+def widget_remove(request, pk, wid):
+    board, widget = _widget(request, pk, wid)
+    if board is None:
+        return HttpResponseForbidden("Only the owner can change this dashboard.")
+    title = widget.display_title
+    widget.delete()
+    board.save(update_fields=["updated"])
+    messages.success(request, f"Removed “{title}” from the dashboard. The query itself is unchanged.")
+    return _back(board)
+
+
+@login_required
+@require_POST
+def board_reorder(request, pk):
+    board = _board(request, pk, edit=True)
+    if board is None:
+        return JsonResponse({"error": "Only the owner can change this dashboard."}, status=403)
+    body = _json_body(request)
+    try:
+        order = body.get("order") if body is not None else None
+        if not isinstance(order, list):
+            raise ValueError
+        ids = [int(i) for i in order][:500]
+    except (TypeError, ValueError):       # JSONDecodeError is a ValueError
+        return JsonResponse({"error": "Send {\"order\": [widget ids]}."}, status=400)
+    dashboards.reorder(board, ids)
+    return JsonResponse({"ok": True})
+
+
+@login_required
+@require_POST
+def add_to_dashboard(request, pk):
+    """From the query editor: put this query on an existing dashboard, or on a new one."""
+    query = get_object_or_404(Query, pk=pk)
+    if not dashboards.can_create(request.user):
+        return HttpResponseForbidden("You can't add this query to a dashboard.")
+    target = request.POST.get("dashboard", "")
+    if target == "new":
+        name = request.POST.get("new_name", "").strip()[:200]
+        if not name:
+            messages.error(request, "Give the new dashboard a name.")
+            return redirect("edit", pk)
+        board = Dashboard.objects.create(name=name, owner=request.user)
+    else:
+        board = dashboards.editable(request.user).filter(pk=_int(target, 0)).first()
+        if board is None:
+            messages.error(request, "Pick one of your dashboards.")
+            return redirect("edit", pk)
+    width = _int(request.POST.get("width"), 3)
+    dashboards.add_widget(board, query, width if width in dict(Widget.WIDTHS) else 3)
+    note = " It is a heavy query: it shows once an approver approves it." if query.blocked else ""
+    note += "" if board.published else " The dashboard is a draft: publish it so others can see it."
+    messages.success(request, f"Added to “{board.name}”.{note}")
+    return redirect("edit", pk)
 
 
 @login_required
 def query_list(request):
     scope, qs = _scope(request, Query.objects.select_related("owner", "approved_by"), "owner")
-    if not _is_analyst(request.user):
-        qs = qs.filter(status=Query.APPROVED)          # viewers only see approved work
     status = request.GET.get("status", "")
-    if status in dict(Query.STATUSES):
-        qs = qs.filter(status=status)
+    heavy = Q(health_level__in=HEAVY_LEVELS)
+    if status == "needs":
+        qs = qs.filter(heavy).exclude(status=Query.APPROVED)
+    elif status == "free":
+        qs = qs.exclude(heavy).exclude(health_level="")
+    elif status in (Query.PENDING, Query.APPROVED, Query.REJECTED):
+        qs = qs.filter(heavy, status=status)
     search = request.GET.get("q", "").strip()
     if search:
         qs = qs.filter(Q(name__icontains=search) | Q(sql__icontains=search))
-    page = Paginator(qs.order_by("-updated"), 50).get_page(request.GET.get("page"))
+    page = Paginator(qs.annotate(n_boards=Count("widgets__dashboard", distinct=True)).order_by("-updated"), 50) \
+        .get_page(request.GET.get("page"))
     return render(request, "dash/queries.html", {
         "page": page, "scope": scope, "scopes": SCOPES, "search": search, "status": status,
-        "status_opts": [("", "Any")] + Query.STATUSES,
+        "status_opts": APPROVAL_FILTERS,
     })
 
 
@@ -127,8 +366,6 @@ def edit(request, pk=None):
     analyst = _is_analyst(request.user)
     if obj is None and not analyst:
         return HttpResponseForbidden("You need Analyst rights to write queries.")
-    if obj is not None and not approvals.can_run_saved(request.user, obj) and not can_change(request.user, obj):
-        return HttpResponseForbidden("This query isn't approved yet.")
     if request.method == "POST" and not analyst:
         return HttpResponseForbidden("You need Analyst rights to save queries.")
     editable = obj is None or can_change(request.user, obj)
@@ -148,17 +385,26 @@ def edit(request, pk=None):
             approvals.on_saved(q, old_fp, request.user)
         else:
             approvals.on_created(q, request.user)
-        if q.status != Query.APPROVED:
-            messages.info(request, f"Saved “{q.name}”. It appears on the dashboard once it's approved.")
-            return redirect("edit", q.pk)
-        return redirect("dashboard")
+        health = analyzer.analyze(q.sql, q.database or None)
+        approvals.record_health(q, health["level"])
+        if q.blocked:
+            messages.warning(request, f"Saved “{q.name}”. It is a heavy query ({health['label']}): "
+                                      "request approval below before anyone can run it.")
+        else:
+            messages.success(request, f"Saved “{q.name}”.")
+        return redirect("edit", q.pk)
     return render(request, "dash/edit.html", {
         "form": form, "obj": obj, "editable": editable and analyst, "analyst": analyst,
         "readonly": not analyst,
-        "can_request": bool(obj and obj.owner_id == request.user.id and obj.status in (Query.DRAFT, Query.REJECTED)),
-        "can_review": bool(obj and approvals.can_approve(request.user, obj)),
+        "can_request": bool(obj and obj.owner_id == request.user.id and obj.blocked
+                            and obj.status in (Query.DRAFT, Query.REJECTED)),
+        "can_review": bool(obj and obj.heavy and approvals.can_approve(request.user, obj)),
         "reviews": obj.reviews.select_related("actor")[:5] if obj else [],
         "ai_enabled": ai.enabled() and request.user.has_perm("dash.use_ai"),
+        "on_boards": dashboards.visible(request.user).filter(widgets__query=obj).distinct() if obj else [],
+        "my_boards": dashboards.editable(request.user) if obj and analyst else [],
+        "can_add": bool(obj and analyst and approvals.can_run_saved(request.user, obj)),
+        "widths": Widget.WIDTHS,
     })
 
 
@@ -200,9 +446,14 @@ def decide(request, pk):
 def approvals_page(request):
     if not request.user.has_perm("dash.approve_query"):
         return HttpResponseForbidden("Approvers only.")
-    pending = list(Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"))
-    for q in pending:   # built-in check is cached; AI review was stored when approval was requested
+    pending = []
+    for q in Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"):
+        # built-in check is cached; AI review was stored when approval was requested
         q.health = analyzer.public(analyzer.analyze(q.sql, q.database or None))
+        approvals.record_health(q, q.health["level"])
+        if not q.heavy:
+            continue                       # light queries need no approval (left over from the old rule)
+        pending.append(q)
         req = q.reviews.filter(action="requested").select_related("analysis").first()
         q.ai = req.analysis.result if req and req.analysis and req.sql_hash == q.fingerprint else None
     recent = QueryReview.objects.filter(action__in=["approved", "rejected", "revoked"]) \
@@ -217,7 +468,7 @@ def delete(request, pk):
     if not can_change(request.user, q):
         return HttpResponseForbidden("Only the owner or an admin can delete this query.")
     q.delete()
-    return redirect("dashboard")
+    return redirect("dashboards")
 
 
 @login_required
@@ -225,15 +476,32 @@ def delete(request, pk):
 def run_adhoc(request):
     if not _is_analyst(request.user):
         return JsonResponse({"error": "You need Analyst rights to run SQL in the editor."}, status=403)
-    body = json.loads(request.body or "{}")
+    body = _json_body(request)
+    if body is None:
+        return JsonResponse({"error": "Send a JSON object."}, status=400)
     sql, db = body.get("sql", ""), body.get("database") or ""
-    query_id = body.get("query_id") if Query.objects.filter(pk=body.get("query_id") or 0).exists() else None
-    # Health gate: EXPLAIN first (cheap, cached). A query that would choke the DB needs explicit confirmation.
-    health = analyzer.public(analyzer.analyze(sql, db or None))
-    if health["level"] == "choke" and body.get("confirm_risk") is not True:
+    query_id = _int(body.get("query_id"))
+    query_id = query_id if query_id and Query.objects.filter(pk=query_id).exists() else None
+    # Health gate: EXPLAIN first (cheap, cached). Heavy queries need approval (approvers: a confirm).
+    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True)
+    if query_id:
+        saved = Query.objects.get(pk=query_id)
+        if saved.fingerprint == fingerprint(db, sql):
+            approvals.record_health(saved, health["level"])
+    health = analyzer.public(health)
+    if verdict == approvals.NEEDS_CONFIRM:
         return JsonResponse({"needs_confirm": True, "health": health,
-                             "error": "Not run: this query looks too heavy. Review the warnings, then confirm."}, status=409)
-    run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql, sql_hash=fingerprint(db, sql))
+                             "error": "Not run: this is a heavy query. Review the warnings, then confirm."}, status=409)
+    if verdict == approvals.NEEDS_APPROVAL:
+        saved = Query.objects.filter(pk=query_id).first() if query_id else None
+        same = bool(saved and saved.fingerprint == fingerprint(db, sql))
+        return JsonResponse({"needs_approval": True, "health": health,
+                             "saved": same, "status": saved.status if same else "",
+                             "can_request": same and saved.owner_id == request.user.id
+                                            and saved.status in (Query.DRAFT, Query.REJECTED),
+                             "error": "Not run: heavy queries need an approver's OK before they run."}, status=409)
+    run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql, sql_hash=fingerprint(db, sql),
+                   override=verdict == approvals.OVERRIDE)
     start = time.monotonic()
     try:
         data = runner.run(sql, db or None)
@@ -251,10 +519,16 @@ def run_adhoc(request):
 def run_saved(request, pk):
     """Dashboard cards: cached per query version, so page loads don't hit MySQL every time."""
     q = get_object_or_404(Query, pk=pk)
-    if not approvals.can_run_saved(request.user, q):
-        return JsonResponse({"error": "This query isn't approved yet."}, status=403)
+    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False)
+    approvals.record_health(q, health["level"])
+    if verdict != approvals.OK:
+        return JsonResponse({"needs_approval": True, "code": "needs_approval", "health": analyzer.public(health),
+                             "error": f"Heavy query ({health['label']}): it runs once an approver approves it."},
+                            status=409)
     key = f"sd:result:{q.pk}:{q.fingerprint}"
-    data = None if request.GET.get("refresh") == "1" else cache.get(key)
+    # ↻ re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
+    forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}", 1, 15)
+    data = None if forced else cache.get(key)
     if data is None:
         try:
             data = runner.run(q.sql, q.database or None)
@@ -271,7 +545,9 @@ def analyze(request):
     """Built-in health check without running the query."""
     if not _is_analyst(request.user):
         return JsonResponse({"error": "You need Analyst rights."}, status=403)
-    body = json.loads(request.body or "{}")
+    body = _json_body(request)
+    if body is None:
+        return JsonResponse({"error": "Send a JSON object."}, status=400)
     return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None)))
 
 
@@ -281,7 +557,9 @@ def analyze_ai(request):
     """Claude review of the query (on click). Never runs the query."""
     if not request.user.has_perm("dash.use_ai"):
         return JsonResponse({"error": "You don't have AI access."}, status=403)
-    body = json.loads(request.body or "{}")
+    body = _json_body(request)
+    if body is None:
+        return JsonResponse({"error": "Send a JSON object."}, status=400)
     try:
         return JsonResponse(ai.review(body.get("sql", ""), body.get("database") or None, request.user,
                                       force=body.get("force") is True))

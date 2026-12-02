@@ -1,3 +1,4 @@
+from django.core.exceptions import ImproperlyConfigured
 import os
 from pathlib import Path
 
@@ -78,6 +79,10 @@ RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))
 # Health check: estimated rows MySQL must read before a query counts as slow / dangerous.
 HEALTH_WARN_ROWS = int(env("HEALTH_WARN_ROWS", "1000000"))
 HEALTH_DANGER_ROWS = int(env("HEALTH_DANGER_ROWS", "20000000"))
+# Heavy queries need an approver's OK before they run: "slow" (Slow + Will choke) or "choke" (Will choke only)
+APPROVAL_LEVEL = env("APPROVAL_LEVEL", "slow").strip().lower()
+if APPROVAL_LEVEL not in ("slow", "choke"):
+    raise ImproperlyConfigured("APPROVAL_LEVEL must be 'slow' or 'choke'")
 # Claude AI advisor (optional: empty key = AI off, built-in checks still work).
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
 AI_MODEL = env("AI_MODEL", "claude-opus-5-5")

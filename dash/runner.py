@@ -28,7 +28,12 @@ FORBIDDEN = [
 
 
 class QueryError(Exception):
-    pass
+    def __init__(self, message, code=None):
+        super().__init__(message)
+        self.code = code            # MySQL error number when there is one (e.g. 3024 = time limit)
+
+
+ER_QUERY_TIMEOUT = 3024
 
 
 def _mask(sql):
@@ -140,7 +145,7 @@ def _meta(sql, params=()):
             cur.execute(sql, params)
             return cur.fetchall()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]))
+        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
     finally:
         conn.close()
 
@@ -227,7 +232,7 @@ def run(sql, database=None):
             rows = cur.fetchmany(settings.MAX_ROWS + 1)
             conn.rollback()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]))
+        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
     finally:
         conn.close()
     truncated = len(rows) > settings.MAX_ROWS
@@ -258,7 +263,7 @@ def explain(sql, database=None, timeout_ms=5000):
             version = cur.fetchone()[0]
             conn.rollback()
     except pymysql.MySQLError as e:
-        raise QueryError(str(e.args[-1]))
+        raise QueryError(str(e.args[-1]), e.args[0] if len(e.args) > 1 else None)
     finally:
         conn.close()
     plan = json.loads(row[0])

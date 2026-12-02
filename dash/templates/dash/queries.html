@@ -5,16 +5,16 @@
 {% include "dash/_tabs.html" with placeholder="Search name or SQL…" show_status=True status_opts=status_opts %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>Name</th><th>Status</th><th>Owner</th><th>Database</th><th>Chart</th><th>On dashboard</th><th>Updated</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Approval</th><th>Owner</th><th>Database</th><th>Chart</th><th>Dashboards</th><th>Updated</th><th></th></tr></thead>
     <tbody>
     {% for q in page %}
       <tr>
         <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
-        <td class="nw"><span class="st st-{{ q.status }}" title="{% if q.approved_by %}by {{ q.approved_by.username }}{% endif %}">{{ q.get_status_display }}</span></td>
+        <td class="nw">{% with st=q.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ q.health_label }}{% if st.0 == 'approved' and q.approved_by %} · approved by {{ q.approved_by.username }}{% endif %}">{{ st.1 }}</span>{% endwith %}</td>
         <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner.username|default:"—" }}{% endif %}</td>
         <td class="nw">{{ q.database|default:"—" }}</td>
         <td class="nw">{{ q.get_chart_display }}</td>
-        <td class="nw">{{ q.on_dashboard|yesno:"Yes,No" }}</td>
+        <td class="nw">{{ q.n_boards|default:"—" }}</td>
         <td class="nw" title="{{ q.updated }}">{{ q.updated|timesince }} ago</td>
         <td class="nw"><a href="{% url 'edit' q.pk %}">Open</a></td>
       </tr>
