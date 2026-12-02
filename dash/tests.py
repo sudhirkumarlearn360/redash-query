@@ -99,6 +99,18 @@ class CheckSqlTests(TestCase):
             with self.assertRaises(QueryError, msg=sql):
                 check_sql(sql)
 
+    def test_comments_cannot_hide_forbidden_sql(self):
+        for sql in ["SELECT 1 INTO/**/OUTFILE '/tmp/x'", "SELECT 1 INTO -- c\nOUTFILE '/tmp/x'",
+                    "SELECT 1 INTO # c\nOUTFILE '/tmp/x'", "SELECT LOAD_FILE/**/('/etc/passwd')",
+                    "SELECT * FROM mysql/**/.user", "SELECT * FROM mysql . user",
+                    "SELECT * FROM `mysql` -- c\n.`user`", "SELECT SLEEP/* x */(5)"]:
+            with self.assertRaises(QueryError, msg=repr(sql)):
+                check_sql(sql)
+
+    def test_forbidden_words_inside_strings_are_fine(self):
+        check_sql("SELECT * FROM t WHERE note = 'into outfile' OR note LIKE '%load_file(%'")
+        check_sql("SELECT 'mysql.user' AS label")
+
     def test_information_schema_still_allowed(self):
         check_sql("SELECT table_name FROM information_schema.tables")
 

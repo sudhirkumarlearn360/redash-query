@@ -6,6 +6,7 @@ import re
 import pymysql
 import sqlparse
 from django.conf import settings
+from sqlparse import tokens as T
 from django.core.cache import cache
 
 ALLOWED = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"}
@@ -13,8 +14,10 @@ ALLOWED = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"}
 ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
 # Things a SELECT can still do that are not "read a table": file access, locks,
 # MySQL-only executable comments, and the server's own system schemas.
+# Patterns are matched on the *token stream* (comments removed, string contents blanked),
+# so "INTO/**/OUTFILE" or "INTO -- x\nOUTFILE" can't slip past them.
+EXECUTABLE_COMMENT = re.compile(r"/\*!")  # MySQL runs /*! ... */ as code; checked on raw text
 FORBIDDEN = [
-    (re.compile(r"/\*!"), "MySQL executable comments (/*! ... */) are not allowed."),
     (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
     (re.compile(r"\bload_file\s*\(", re.I), "Reading server files is not allowed."),
     (re.compile(r"\bfor\s+(update|share)\b|\block\s+in\s+share\s+mode\b", re.I), "Locking reads are not allowed."),
@@ -35,10 +38,23 @@ def check_sql(sql):
     keyword = first.value.upper() if first else ""
     if keyword not in ALLOWED:
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
+    if EXECUTABLE_COMMENT.search(sql):
+        raise QueryError("MySQL executable comments (/*! ... */) are not allowed.")
+    normalized = _normalized(statements[0])
     for pattern, message in FORBIDDEN:
-        if pattern.search(sql):
+        if pattern.search(normalized):
             raise QueryError(message)
     return statements[0].value.strip().rstrip(";")
+
+
+def _normalized(statement):
+    """Tokens joined by single spaces, with comments dropped and quoted strings blanked."""
+    parts = []
+    for tok in statement.flatten():
+        if tok.is_whitespace or tok.ttype in T.Comment:
+            continue
+        parts.append("''" if tok.ttype in T.String.Single else tok.value)
+    return " ".join(parts)
 
 
 def _clean(v):
