@@ -7,6 +7,18 @@
     <h3><span><a href="{% url 'edit' q.pk %}">{{ q.name }}</a></span>
       <span class="muted">by {{ q.owner.username|default:"—" }} · {{ q.database|default:"no database" }} · {{ q.updated|timesince }} ago</span></h3>
     <pre class="sql open" style="margin:0 0 10px">{{ q.sql }}</pre>
+    <div class="muted" style="margin-bottom:8px">
+      <b>Health check:</b> <span class="st st-{% if q.health.level == 'fast' %}approved{% elif q.health.level == 'choke' or q.health.level == 'slow' %}rejected{% else %}pending{% endif %}">{{ q.health.label }}</span>
+      {% if q.health.examined_rows is not None %}~{{ q.health.examined_rows }} rows to read.{% endif %}
+      {% for f in q.health.findings %}<div>• <b>{{ f.title }}</b>: {{ f.tip }}</div>{% endfor %}
+    </div>
+    {% if q.ai %}
+      <div class="muted" style="margin-bottom:8px;border-left:3px solid #8a5cd6;padding-left:8px">
+        <b>✨ AI review ({{ q.ai.risk }} risk, est. {{ q.ai.estimated_runtime }}):</b> {{ q.ai.summary }}
+        {% for p in q.ai.problems %}<div>• <b>{{ p.title }}</b>: {{ p.detail }}</div>{% endfor %}
+        {% if q.ai.suggested_sql %}<div>Suggested rewrite:</div><pre style="white-space:pre-wrap;margin:4px 0">{{ q.ai.suggested_sql }}</pre>{% endif %}
+      </div>
+    {% endif %}
     {% if q.owner_id == request.user.id %}
       <span class="muted">This is your own query. Another approver has to review it.</span>
     {% else %}

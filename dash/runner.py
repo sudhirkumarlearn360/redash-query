@@ -77,6 +77,8 @@ def _split(sql, masked):
 
 
 def check_sql(sql):
+    if len(sql) > settings.MAX_SQL_CHARS:      # before any lexing/regex work
+        raise QueryError(f"Query is too long (over {settings.MAX_SQL_CHARS:,} characters).")
     # Refuse anything our lexer would have to guess about, before lexing.
     if CONTROL_CHARS.search(sql):
         raise QueryError("The query contains invisible control characters.")

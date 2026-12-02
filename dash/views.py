@@ -13,8 +13,8 @@ from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import analyzer, approvals, runner
-from .models import Query, QueryReview, QueryRun, fingerprint
+from . import ai, analyzer, approvals, runner
+from .models import Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
 
@@ -154,6 +154,7 @@ def edit(request, pk=None):
         "can_request": bool(obj and obj.owner_id == request.user.id and obj.status in (Query.DRAFT, Query.REJECTED)),
         "can_review": bool(obj and approvals.can_approve(request.user, obj)),
         "reviews": obj.reviews.select_related("actor")[:5] if obj else [],
+        "ai_enabled": ai.enabled() and request.user.has_perm("dash.use_ai"),
     })
 
 
@@ -164,6 +165,11 @@ def request_approval(request, pk):
     try:
         approvals.request_approval(q, request.user)
         messages.success(request, "Approval requested. An approver will review it.")
+        if ai.enabled():   # give the approver an AI review; failures never block the request
+            try:
+                ai.review(q.sql, q.database, request.user)
+            except (ai.AIError, runner.QueryError):
+                pass
     except approvals.ApprovalError as e:
         messages.error(request, str(e))
     return redirect("edit", pk)
@@ -187,7 +193,11 @@ def decide(request, pk):
 def approvals_page(request):
     if not request.user.has_perm("dash.approve_query"):
         return HttpResponseForbidden("Approvers only.")
-    pending = Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated")
+    pending = list(Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"))
+    for q in pending:   # built-in check is cached; AI review was stored when approval was requested
+        q.health = analyzer.public(analyzer.analyze(q.sql, q.database or None))
+        latest = QueryAnalysis.objects.filter(sql_hash=q.fingerprint, source="ai").first()
+        q.ai = latest.result if latest else None
     recent = QueryReview.objects.filter(action__in=["approved", "rejected", "revoked"]) \
         .select_related("query", "actor")[:20]
     return render(request, "dash/approvals.html", {"pending": pending, "recent": recent})
@@ -256,3 +266,19 @@ def analyze(request):
         return JsonResponse({"error": "You need Analyst rights."}, status=403)
     body = json.loads(request.body or "{}")
     return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None)))
+
+
+@login_required
+@require_POST
+def analyze_ai(request):
+    """Claude review of the query (on click). Never runs the query."""
+    if not request.user.has_perm("dash.use_ai"):
+        return JsonResponse({"error": "You don't have AI access."}, status=403)
+    body = json.loads(request.body or "{}")
+    try:
+        return JsonResponse(ai.review(body.get("sql", ""), body.get("database") or None, request.user,
+                                      force=body.get("force") is True))
+    except ai.AIError as e:
+        return JsonResponse({"error": str(e)}, status=e.status)
+    except runner.QueryError as e:
+        return JsonResponse({"error": str(e)}, status=400)

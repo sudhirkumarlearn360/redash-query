@@ -35,6 +35,14 @@
 .findings{margin:8px 0 0;padding-left:18px}.findings li{margin-bottom:6px}
 .findings .sev-danger b{color:#b42318}.findings .sev-warn b{color:#9a5200}
 .findings .tip{color:var(--muted);font-size:12.5px;margin-top:2px}
+.ai{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);border-left:4px solid #8a5cd6;font-size:13px}
+.ai p{margin:6px 0}.ai-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.lvlpill{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:12px}
+.lvlpill.lvl-fast{background:#d9f0e1;color:#1f7a45}.lvlpill.lvl-moderate{background:#e4edfc;color:#2f6fde}
+.lvlpill.lvl-slow{background:#fcebc9;color:#9a5200}.lvlpill.lvl-choke{background:#fadfdb;color:#b42318}
+.sugg{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
+.sugg pre{background:var(--bg);padding:8px;border-radius:6px;white-space:pre-wrap;font-size:12.5px;margin:6px 0}
+.ix{margin-top:6px}.ix code{font-size:12px}
 .confirm{margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 button.secondary{background:transparent;color:var(--accent);border:1px solid var(--border)}
 .cm-run-flash{background:rgba(47,111,222,.22);border-radius:2px}
@@ -70,6 +78,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
       <div class="hint" id="keys"></div>
       <div id="health" class="health" hidden></div>
+      <div id="ai" class="ai" hidden></div>
       <p></p>
       <div class="row">
         <div><label>Chart</label>{{ form.chart }}</div>
@@ -80,6 +89,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
       <button type="button" id="run">▶ Run</button>
       {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">🩺 Check health</button>{% endif %}
+      {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">✨ Analyze with AI</button>{% endif %}
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
       {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
@@ -121,6 +131,7 @@ const dbSel = $("db"), dbField = $("id_database"), tablesEl = $("tables");
 let schema = {};
 
 // ---- Shortcuts: every action is bound to both ⌘ (macOS/iPadOS) and Ctrl (Windows, Linux, ChromeOS…)
+const AI_ENABLED = {{ ai_enabled|yesno:"true,false" }};
 const IS_MAC = /Mac|iPhone|iPad|iPod/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent);
 const MOD = IS_MAC ? "⌘" : "Ctrl";
 const keys = {"Ctrl-Space": "autocomplete"};
@@ -128,10 +139,12 @@ for (const m of ["Cmd", "Ctrl"]) {
   keys[`${m}-Enter`] = () => run();
   keys[`${m}-/`] = toggleComments;
   keys[`${m}-S`] = save;
+  keys[`Shift-${m}-A`] = () => analyzeAI();
 }
 $("keys").innerHTML =
   `<b>Run</b> <kbd>${MOD}</kbd>+<kbd>Enter</kbd> (selection, or the statement at the cursor) · ` +
   `<b>Comment / uncomment</b> <kbd>${MOD}</kbd>+<kbd>/</kbd> · <b>Save</b> <kbd>${MOD}</kbd>+<kbd>S</kbd> · ` +
+  (AI_ENABLED ? `<b>AI review</b> <kbd>${MOD}</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd> · ` : "") +
   `<b>Suggestions</b> type, or <kbd>Ctrl</kbd>+<kbd>Space</kbd>; <kbd>table.</kbd> lists its columns`;
 
 const cm = CodeMirror.fromTextArea($("id_sql"), {
@@ -353,6 +366,43 @@ function checkHealth() {
     body: JSON.stringify({sql: target.text, database: dbSel.value})})
     .then(r => r.json()).then(h => h.error ? showHealth({level: "unknown", label: "Can't check", estimate: h.error, findings: []}) : showHealth(h));
 }
+function analyzeAI(force) {
+  if (!AI_ENABLED) return;
+  const target = runTarget(), el = $("ai");
+  if (!target || !target.text.trim()) return;
+  el.hidden = false;
+  el.innerHTML = '<span class="muted">✨ Asking Claude to review this query… (usually 10–40 s)</span>';
+  fetch("{% url 'analyze_ai' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+    body: JSON.stringify({sql: target.text, database: dbSel.value, force: force === true})})
+    .then(r => r.json()).then(showAI).catch(e => { el.innerHTML = `<div class="err">${esc(String(e))}</div>`; });
+}
+function showAI(a) {
+  const el = $("ai");
+  if (a.error) { el.innerHTML = `<div class="err">${esc(a.error)}</div>`; return; }
+  const sev = {low: "fast", medium: "moderate", high: "slow", critical: "choke"}[a.risk] || "moderate";
+  let html = `<div class="ai-head"><b>✨ AI review</b> <span class="lvlpill lvl-${sev}">${esc(a.risk)} risk</span>
+    <span class="muted">est. ${esc(a.estimated_runtime)} · ${esc(a.model || "")}${a.cached ? ' · from an earlier review · <a href="#" id="aiAgain">ask again</a>' : ""}</span></div>
+    <p>${esc(a.summary)}</p>`;
+  if ((a.problems || []).length) html += '<ul class="findings">' + a.problems.map(p =>
+    `<li class="sev-${esc(p.severity)}"><b>${esc(p.title)}</b>: ${esc(p.detail)}</li>`).join("") + "</ul>";
+  if (a.suggested_sql) html += `<div class="sugg"><div><b>Suggested query</b> <span class="muted">${esc(a.suggestion_reason || "")}</span></div>
+    <pre id="aiSql">${esc(a.suggested_sql)}</pre><button type="button" id="useAi">Use this query</button>
+    <span class="muted">Replaces the current statement in the editor (undo with ${MOD}+Z). It is not run until you press Run.</span></div>`;
+  if (a.suggestion_note) html += `<p class="muted">${esc(a.suggestion_note)}</p>`;
+  if ((a.index_suggestions || []).length) html += '<div class="sugg"><b>Index ideas for your DBA</b> <span class="muted">(this tool never changes the database)</span>' +
+    a.index_suggestions.map((ix, i) => `<div class="ix"><code>${esc(ix.ddl)}</code> <button type="button" class="ghost copy" data-i="${i}">Copy</button><div class="muted">${esc(ix.reason)}</div></div>`).join("") + "</div>";
+  el.innerHTML = html;
+  if ($("aiAgain")) $("aiAgain").onclick = e => { e.preventDefault(); analyzeAI(true); };
+  if ($("useAi")) $("useAi").onclick = () => {
+    const t = runTarget();
+    cm.operation(() => t ? cm.replaceRange(a.suggested_sql, t.from, t.to, "+ai") : cm.setValue(a.suggested_sql));
+    cm.focus();
+  };
+  el.querySelectorAll(".copy").forEach(b => b.onclick = () => {
+    const ddl = a.index_suggestions[+b.dataset.i].ddl;
+    (navigator.clipboard ? navigator.clipboard.writeText(ddl) : Promise.reject()).then(() => { b.textContent = "Copied"; }, () => { b.textContent = "Select & copy"; });
+  });
+}
 function runSaved() {
   const out = $("out"); out.innerHTML = '<span class="muted">Running…</span>';
   fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
@@ -362,6 +412,7 @@ function runSaved() {
 if (READONLY) cm.setOption("readOnly", true);
 $("run").onclick = () => run();
 if ($("check")) $("check").onclick = () => checkHealth();
+if ($("aiBtn")) $("aiBtn").onclick = () => analyzeAI();
 $("run").title = `${MOD}+Enter`;
 updateRunLabel();
 </script>

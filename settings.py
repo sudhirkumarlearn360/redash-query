@@ -68,9 +68,17 @@ TARGET_DB = {
 # Real isolation comes from MySQL grants on MYSQL_USER.
 ALLOWED_DATABASES = {d.strip() for d in env("ALLOWED_DATABASES", "").split(",") if d.strip()}
 MAX_ROWS = int(env("MAX_ROWS", "1000"))
+MAX_SQL_CHARS = int(env("MAX_SQL_CHARS", "100000"))
 QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
 SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))
 RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))
 # Health check: estimated rows MySQL must read before a query counts as slow / dangerous.
 HEALTH_WARN_ROWS = int(env("HEALTH_WARN_ROWS", "1000000"))
 HEALTH_DANGER_ROWS = int(env("HEALTH_DANGER_ROWS", "20000000"))
+# Claude AI advisor (optional: empty key = AI off, built-in checks still work).
+ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
+AI_MODEL = env("AI_MODEL", "claude-opus-5-5")
+AI_EFFORT = env("AI_EFFORT", "medium")
+AI_DAILY_LIMIT = int(env("AI_DAILY_LIMIT", "50"))
+AI_TIMEOUT = float(env("AI_TIMEOUT", "90"))
+AI_CACHE_HOURS = int(env("AI_CACHE_HOURS", "24"))

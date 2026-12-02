@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 from django.test import Client, TestCase, override_settings
 
-from .models import Query, QueryReview, QueryRun, fingerprint
+from .models import Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
 
 
@@ -447,3 +447,126 @@ class RunGateTests(TestCase):
         r = self.client.post("/api/analyze/", json.dumps({"sql": "SELECT 1"}), content_type="application/json",
                              HTTP_HOST="localhost")
         self.assertEqual(r.status_code, 403)
+
+
+class LongInputTests(TestCase):
+    def test_function_rule_is_linear_on_hostile_input(self):
+        import time
+        from .analyzer import _text_findings
+        from .runner import _mask
+        sql = "SELECT 1 FROM t WHERE date(" + "a" * 50_000
+        start = time.monotonic()
+        _text_findings(sql, _mask(sql))
+        self.assertLess(time.monotonic() - start, 1.0)
+
+    def test_overlong_sql_rejected_before_parsing(self):
+        with self.assertRaises(QueryError):
+            check_sql("SELECT 1" + " " * 200_000)
+
+
+FAKE_HEALTH = {"level": "moderate", "label": "Moderate", "estimate": "", "examined_rows": 500_000,
+               "findings": [{"severity": "warn", "title": "Full table scan on t", "detail": "d", "tip": "t"}],
+               "tables": [], "mysql_version": "9.7", "plan": {"query": "select ... 'secret-value'",
+                                                              "query_plan": {"condition": "(a = 'secret-value')"}}}
+
+
+def fake_claude(result, stop_reason="end_turn"):
+    from types import SimpleNamespace
+    return SimpleNamespace(content=[SimpleNamespace(type="thinking", thinking=""),
+                                    SimpleNamespace(type="text", text=json.dumps(result))],
+                           model="claude-opus-5-5", stop_reason=stop_reason,
+                           usage=SimpleNamespace(input_tokens=1200, output_tokens=300))
+
+
+AI_RESULT = {"risk": "medium", "estimated_runtime": "5-30 s", "summary": "Scans t.", "problems": [],
+             "suggested_sql": "SELECT a FROM t WHERE email = '<s1>' AND d >= '<s2>'",
+             "suggestion_reason": "sargable", "index_suggestions": []}
+SQL = "SELECT a FROM t WHERE email = 'secret-value' AND DATE(d) = '2026-01-01'"
+
+
+@override_settings(CACHES=LOCMEM, ANTHROPIC_API_KEY="test-key", AI_DAILY_LIMIT=3)
+class AITests(TestCase):
+    def setUp(self):
+        self.user = User.objects.create_user("a", password="pw")
+        self.user.groups.add(Group.objects.get(name="Analysts"))
+
+    def review(self, result=AI_RESULT, **kw):
+        from . import ai, analyzer
+        with patch.object(analyzer, "analyze", return_value=FAKE_HEALTH), \
+             patch.object(ai, "_call_claude", return_value=fake_claude(result)) as call:
+            out = ai.review(kw.pop("sql", SQL), "db", self.user, **kw)
+        return out, call
+
+    def test_literals_never_sent_and_restored_in_suggestion(self):
+        out, call = self.review()
+        sent = json.dumps(call.call_args.args[0])
+        self.assertNotIn("secret-value", sent)
+        self.assertNotIn("2026-01-01", sent)
+        self.assertIn("'<s1>'", sent)
+        self.assertEqual(out["suggested_sql"], "SELECT a FROM t WHERE email = 'secret-value' AND d >= '2026-01-01'")
+
+    def test_mask_reuses_placeholders_and_handles_doubled_quotes(self):
+        from .ai import mask_literals, restore_literals
+        sql = "SELECT 1 FROM t WHERE a = 'x' AND b = 'it''s' AND c = 'x' -- 'not a literal'"
+        masked, mapping = mask_literals(sql)
+        self.assertEqual(masked.count("'<s1>'"), 2)
+        self.assertIn("'<s2>'", masked)
+        self.assertIn("'not a literal'", masked)         # comments untouched (not sent as values)
+        self.assertEqual(restore_literals(masked, mapping), sql)
+
+    def test_unsafe_or_invented_suggestions_are_dropped(self):
+        for bad in ["DELETE FROM t", "SELECT 1; DROP TABLE t", "SELECT a FROM t WHERE x = '<s9>'"]:
+            from django.core.cache import cache
+            cache.clear()
+            QueryAnalysis.objects.all().delete()
+            out, _ = self.review({**AI_RESULT, "suggested_sql": bad})
+            self.assertIsNone(out["suggested_sql"], bad)
+            self.assertTrue(out["suggestion_note"])
+
+    def test_cached_per_sql_and_daily_limit(self):
+        from . import ai
+        _, first = self.review()
+        out, second = self.review()
+        self.assertTrue(out["cached"])
+        second.assert_not_called()
+        self.review(sql="SELECT 2")
+        self.review(sql="SELECT 3")
+        with self.assertRaises(ai.AIError) as e:
+            self.review(sql="SELECT 4")
+        self.assertEqual(e.exception.status, 429)
+        self.assertEqual(QueryAnalysis.objects.filter(source="ai").first().input_tokens, 1200)
+
+    @override_settings(ANTHROPIC_API_KEY="")
+    def test_disabled_without_key(self):
+        from . import ai
+        with self.assertRaises(ai.AIError) as e:
+            ai.review(SQL, "db", self.user)
+        self.assertEqual(e.exception.status, 503)
+
+    def test_refusal_is_reported(self):
+        from . import ai, analyzer
+        import anthropic  # noqa: F401
+        with patch.object(analyzer, "analyze", return_value=FAKE_HEALTH), \
+             patch.object(ai.anthropic, "Anthropic") as client:
+            client.return_value.beta.messages.create.return_value = fake_claude(AI_RESULT, stop_reason="refusal")
+            with self.assertRaises(ai.AIError) as e:
+                ai.review(SQL, "db", self.user)
+        self.assertEqual(e.exception.status, 422)
+        kwargs = client.return_value.beta.messages.create.call_args.kwargs
+        self.assertEqual(kwargs["fallbacks"], "default")
+        self.assertEqual(kwargs["output_config"]["format"]["type"], "json_schema")
+
+    def test_endpoint_permission_and_approval_hook(self):
+        viewer = User.objects.create_user("v", password="pw")
+        self.client.force_login(viewer)
+        r = self.client.post("/api/analyze/ai/", json.dumps({"sql": SQL}), content_type="application/json",
+                             HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 403)
+        from . import ai
+        q = Query.objects.create(name="q", sql="SELECT 1", owner=self.user)
+        self.client.force_login(self.user)
+        with patch.object(ai, "review", side_effect=ai.AIError("boom")) as rev:
+            self.client.post(f"/query/{q.pk}/request-approval/", HTTP_HOST="localhost")
+        rev.assert_called_once()
+        q.refresh_from_db()
+        self.assertEqual(q.status, Query.PENDING)            # AI failure never blocks the request

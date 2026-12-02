@@ -158,8 +158,10 @@ def _text_findings(sql, masked):
                           "A pattern like LIKE '%text' can't use an index, so MySQL reads every row.",
                           "Use a prefix match (LIKE 'text%'), or a FULLTEXT index with MATCH … AGAINST."))
             break
+    # Bounded, non-overlapping pieces: no catastrophic backtracking on long input.
     if re.search(r"\b(date|year|month|day|lower|upper|trim|substr|substring|left|right|date_format|ifnull|coalesce|cast)"
-                 r"\s*\(\s*[`\w.]+[^()]*\)\s*(=|<|>|!=|<>|\bin\b|\bbetween\b|\blike\b)", where, re.I):
+                 r"\s{0,5}\(\s{0,5}[`\w.]{1,128}\s{0,5}(?:,[^()]{0,200})?\)\s{0,5}(=|<|>|!=|<>|\bin\b|\bbetween\b|\blike\b)",
+                 where, re.I):
         found.append(("warn", "Function applied to a column in WHERE",
                       "Wrapping a column in a function (e.g. DATE(created_at) = …) stops MySQL using its index.",
                       "Compare the bare column with a range: created_at >= '2026-01-01' AND created_at < '2026-01-02'."))
