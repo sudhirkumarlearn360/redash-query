@@ -593,3 +593,22 @@ class LoginTests(TestCase):
     def test_anonymous_redirected_to_login(self):
         r = self.client.get("/", HTTP_HOST="localhost")
         self.assertTrue(r["Location"].startswith("/login/"))
+
+
+class ViewerEndpointTests(TestCase):
+    """Every JSON/API endpoint that exposes SQL, schema or execution must refuse Viewers."""
+
+    def test_viewer_blocked_from_schema_and_execution_endpoints(self):
+        viewer = User.objects.create_user("v", password="pw")
+        viewer.groups.add(Group.objects.get(name="Viewers"))
+        self.client.force_login(viewer)
+        get = lambda u: self.client.get(u, HTTP_HOST="localhost").status_code
+        post = lambda u: self.client.post(u, "{}", content_type="application/json", HTTP_HOST="localhost").status_code
+        self.assertEqual(get("/api/databases/"), 403)
+        self.assertEqual(get("/api/schema/counselqueue/"), 403)
+        self.assertEqual(get("/history/"), 403)
+        self.assertEqual(get("/approvals/"), 403)
+        self.assertEqual(get("/query/new/"), 403)
+        self.assertEqual(post("/api/run/"), 403)
+        self.assertEqual(post("/api/analyze/"), 403)
+        self.assertEqual(post("/api/analyze/ai/"), 403)

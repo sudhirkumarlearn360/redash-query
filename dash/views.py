@@ -55,11 +55,15 @@ def _scope(request, qs, user_field):
 
 @login_required
 def databases(request):
+    if not _is_analyst(request.user):
+        return JsonResponse({"error": "You need Analyst rights."}, status=403)
     return _result(runner.list_databases)
 
 
 @login_required
 def schema(request, db):
+    if not _is_analyst(request.user):
+        return JsonResponse({"error": "You need Analyst rights."}, status=403)
     refresh = request.GET.get("refresh") == "1"
     if db not in runner.list_databases(refresh):
         return JsonResponse({"error": "Unknown database"}, status=404)
