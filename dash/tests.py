@@ -1446,3 +1446,21 @@ class EnvLoaderTests(TestCase):
             finally:
                 os.environ.pop("SD_TEST_A", None)
                 os.environ.pop("SD_TEST_B", None)
+
+
+@override_settings(CACHES=LOCMEM)
+class ThresholdCacheTests(TestCase):
+    def test_changing_health_thresholds_recomputes_the_verdict(self):
+        """Lowering HEALTH_WARN_ROWS in .env must take effect at once, not after the cache expires."""
+        from django.core.cache import cache
+        from . import analyzer
+        cache.clear()
+        calls = []
+        with patch.object(analyzer, "_analyze", side_effect=lambda *a: calls.append(a) or {"level": "fast"}):
+            analyzer.analyze("SELECT 1", None)
+            analyzer.analyze("SELECT 1", None)
+            self.assertEqual(len(calls), 1)                      # cached
+            with override_settings(HEALTH_WARN_ROWS=100_000):
+                analyzer.analyze("SELECT 1", None)
+            self.assertEqual(len(calls), 2)                      # new thresholds -> fresh check
+
