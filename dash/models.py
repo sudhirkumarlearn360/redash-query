@@ -57,7 +57,7 @@ class Query(models.Model):
 class QueryReview(models.Model):
     """Audit trail of every approval action."""
 
-    ACTIONS = [(a, a) for a in ("requested", "approved", "rejected", "revoked", "reset", "grandfathered")]
+    ACTIONS = [(a, a) for a in ("edited", "requested", "approved", "rejected", "revoked", "reset", "grandfathered")]
 
     query = models.ForeignKey(Query, on_delete=models.CASCADE, related_name="reviews")
     action = models.CharField(max_length=15, choices=ACTIONS)

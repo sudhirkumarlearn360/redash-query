@@ -287,7 +287,7 @@ class ApprovalTests(TestCase):
     def test_audit_trail(self):
         self._approve()
         actions = list(self.q.reviews.order_by("created").values_list("action", flat=True))
-        self.assertEqual(actions, ["requested", "approved"])
+        self.assertEqual(actions, ["requested", "approved"])   # q was created directly, not via the editor
 
     def test_decision_on_changed_sql_is_refused(self):
         self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
@@ -317,10 +317,24 @@ class ApprovalTests(TestCase):
         self.q.refresh_from_db()
         self.assertEqual(self.q.status, Query.PENDING)
 
+    def test_editor_of_sql_cannot_approve_it(self):
+        self.approver.is_staff = True              # staff can edit anyone's query
+        self.approver.save()
+        self.post(self.approver, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 'approver wrote this'",
+                                                        "chart": "table", "position": 0})
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+        self.post(self.approver2, f"/query/{self.q.pk}/decide/", {"action": "approve"})   # someone else can
+        self.q.refresh_from_db()
+        self.assertTrue(self.q.is_approved)
+
     def test_admin_locks_owner_and_audit_log(self):
         from django.contrib.admin.sites import site
         from .admin import QueryAdmin, QueryReviewAdmin
         self.assertIn("owner", QueryAdmin(Query, site).get_readonly_fields(None, obj=self.q))
+        self.assertIn("owner", QueryAdmin(Query, site).get_readonly_fields(None, obj=None))
         self.assertFalse(QueryReviewAdmin(QueryReview, site).has_add_permission(None))
 
     def test_admin_sql_edit_resets_approval(self):

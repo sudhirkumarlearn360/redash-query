@@ -52,6 +52,8 @@ def decide(query, reviewer, action, note="", seen_hash=""):
     last_request = query.reviews.filter(action="requested").first()
     if last_request and last_request.actor_id == reviewer.id:
         raise ApprovalError("You submitted this query, so someone else has to review it.")
+    if query.reviews.filter(sql_hash=query.fingerprint, actor=reviewer, action="edited").exists():
+        raise ApprovalError("You wrote or changed this SQL, so someone else has to review it.")
     if action == "approve":
         if not last_request or last_request.sql_hash != query.fingerprint:
             raise ApprovalError("The SQL differs from what was submitted for approval. Ask the owner to re-request.")
@@ -84,8 +86,15 @@ def decide(query, reviewer, action, note="", seen_hash=""):
     query.save()
 
 
+def on_created(query, user):
+    """Record who wrote the first version, so they can never approve it."""
+    _log(query, "edited", user, "created")
+
+
 def on_saved(query, old_fingerprint, user):
-    """After an edit: if the SQL or database changed, the old approval no longer applies."""
+    """After an edit: record the author of the new SQL; the old approval no longer applies."""
+    if old_fingerprint and old_fingerprint != query.fingerprint:
+        _log(query, "edited", user)
     if old_fingerprint and old_fingerprint != query.fingerprint and query.status != Query.DRAFT:
         query.status, query.approved_hash, query.review_note = Query.DRAFT, "", ""
         query.save(update_fields=["status", "approved_hash", "review_note"])

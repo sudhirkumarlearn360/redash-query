@@ -12,14 +12,18 @@ class QueryAdmin(admin.ModelAdmin):
     readonly_fields = ["status", "approved_hash", "approved_by", "approved_at", "review_note"]
 
     def get_readonly_fields(self, request, obj=None):
-        # Owner can't be reassigned (that would let an approver approve their own work).
-        return self.readonly_fields + (["owner"] if obj else [])
+        # Owner is never chosen by hand (that would let an approver approve their own work).
+        return self.readonly_fields + ["owner"]
 
     def save_model(self, request, obj, form, change):
         old_fp = Query.objects.get(pk=obj.pk).fingerprint if change else ""
+        if not change:
+            obj.owner = request.user
         super().save_model(request, obj, form, change)
         if change:
-            approvals.on_saved(obj, old_fp, request.user)   # SQL edits here need re-approval too
+            approvals.on_saved(obj, old_fp, request.user)   # records the editor + resets approval
+        else:
+            approvals.on_created(obj, request.user)
 
 
 @admin.register(QueryReview)

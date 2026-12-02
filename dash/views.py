@@ -142,6 +142,8 @@ def edit(request, pk=None):
         q.save()
         if editable and obj:
             approvals.on_saved(q, old_fp, request.user)
+        else:
+            approvals.on_created(q, request.user)
         if q.status != Query.APPROVED:
             messages.info(request, f"Saved “{q.name}”. It appears on the dashboard once it's approved.")
             return redirect("edit", q.pk)
