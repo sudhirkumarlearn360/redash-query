@@ -114,10 +114,16 @@ class CheckSqlTests(TestCase):
             with self.assertRaises(QueryError, msg=repr(sql)):
                 check_sql(sql)
 
-    def test_normal_comments_still_work(self):
+    def test_ambiguous_constructs_refused(self):
+        for sql in ["SELECT 1 /* block comment */ FROM dual", "SELECT /*+ hint */ 1",
+                    "SELECT 'a\\' INTO OUTFILE '/tmp/x' -- '", "SELECT 'it\\'s'"]:
+            with self.assertRaises(QueryError, msg=repr(sql)):
+                check_sql(sql)
+
+    def test_normal_comments_and_quotes_still_work(self):
         check_sql("SELECT 1 -- a normal comment\nFROM dual")
-        check_sql("SELECT 1 /* block comment */ FROM dual")
         check_sql("SELECT 1 # hash comment\nFROM dual")
+        check_sql("SELECT 'it''s' AS quoted")
 
     def test_information_schema_still_allowed(self):
         check_sql("SELECT table_name FROM information_schema.tables")

@@ -16,7 +16,7 @@ ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
 # MySQL-only executable comments, and the server's own system schemas.
 # Patterns are matched on the *token stream* (comments removed, string contents blanked),
 # so "INTO/**/OUTFILE" or "INTO -- x\nOUTFILE" can't slip past them.
-EXECUTABLE_COMMENT = re.compile(r"/\*!")  # MySQL runs /*! ... */ as code; checked on raw text
+BLOCK_COMMENT = re.compile(r"/\*")  # includes /*! ... */ which MySQL runs as code
 DASH_NO_SPACE = re.compile(r"--(?![ \t\r\n]|$)")  # MySQL only treats "-- " as a comment
 FORBIDDEN = [
     (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
@@ -39,8 +39,13 @@ def check_sql(sql):
     keyword = first.value.upper() if first else ""
     if keyword not in ALLOWED:
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
-    if EXECUTABLE_COMMENT.search(sql):
-        raise QueryError("MySQL executable comments (/*! ... */) are not allowed.")
+    # Refuse the constructs where sqlparse and MySQL can disagree on string/comment
+    # boundaries (block comments incl. /*! */ executable ones, backslash escapes).
+    # Without them both read the text the same way, so the checks below are reliable.
+    if BLOCK_COMMENT.search(sql):
+        raise QueryError("Block comments (/* */) are not allowed. Use '-- ' or '#' comments.")
+    if "\\" in sql:
+        raise QueryError("Backslashes are not allowed. For quotes inside strings, double them: 'it''s'.")
     if DASH_NO_SPACE.search(sql):
         # sqlparse reads "--x" as a comment, MySQL reads it as code: refuse the ambiguity.
         raise QueryError("Write comments as '-- ' (two dashes and a space).")
