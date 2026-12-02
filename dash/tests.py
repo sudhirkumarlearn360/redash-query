@@ -10,6 +10,20 @@ from .runner import QueryError, check_sql
 
 LOCMEM = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache", "LOCATION": "tests"}}
 
+# Tests use the shipped defaults, whatever the local .env says (e.g. a lowered HEALTH_WARN_ROWS).
+_DEFAULTS = override_settings(
+    HEALTH_WARN_ROWS=1_000_000, HEALTH_DANGER_ROWS=20_000_000, APPROVAL_LEVEL="slow",
+    LIMIT_ROWS=1000, MAX_RESULT_ROWS=100_000, MAX_RESULT_MB=50, RESULT_HINT_ROWS=10_000, RESULT_CACHE_MAX_MB=5,
+    DOWNLOAD_MAX_MB=1024, DOWNLOAD_CONCURRENCY=2, DOWNLOAD_RATE_PER_HOUR=60)
+
+
+def setUpModule():
+    _DEFAULTS.enable()
+
+
+def tearDownModule():
+    _DEFAULTS.disable()
+
 
 class HistoryAndScopeTests(TestCase):
     def setUp(self):
@@ -1413,3 +1427,22 @@ class DownloadGateTests(TestCase):
                                  content_type="application/json", HTTP_HOST="localhost")
             self.assertEqual(r.status_code, 409)
             stream.assert_not_called()
+
+
+class EnvLoaderTests(TestCase):
+    def test_later_line_wins_and_real_env_vars_win_over_the_file(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        import settings as project_settings
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / ".env"
+            f.write_text("SD_TEST_A=1\nSD_TEST_A=2\nSD_TEST_B='x'\n")
+            os.environ["SD_TEST_B"] = "real"
+            try:
+                project_settings._load_env(f)
+                self.assertEqual(os.environ["SD_TEST_A"], "2")
+                self.assertEqual(os.environ["SD_TEST_B"], "real")
+            finally:
+                os.environ.pop("SD_TEST_A", None)
+                os.environ.pop("SD_TEST_B", None)

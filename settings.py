@@ -6,15 +6,19 @@ BASE_DIR = Path(__file__).resolve().parent
 
 
 def _load_env(path):
-    """Load KEY=VALUE lines from .env into os.environ (real env vars win)."""
+    """Load KEY=VALUE lines from .env into os.environ. Real env vars win; within the file a
+    later line overrides an earlier one (like python-dotenv)."""
     if not path.exists():
         return
+    values = {}
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        os.environ.setdefault(key.strip(), value.strip().strip('"').strip("'"))
+        values[key.strip()] = value.strip().strip('"').strip("'")
+    for key, value in values.items():
+        os.environ.setdefault(key, value)
 
 
 _load_env(BASE_DIR / ".env")
