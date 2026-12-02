@@ -64,6 +64,8 @@ class QueryReview(models.Model):
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
     note = models.TextField(blank=True)
     sql_hash = models.CharField(max_length=64, blank=True)
+    analysis = models.ForeignKey("QueryAnalysis", null=True, blank=True, on_delete=models.SET_NULL,
+                                 help_text="AI review produced when approval was requested")
     created = models.DateTimeField(auto_now_add=True)
 
     class Meta:

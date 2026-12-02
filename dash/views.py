@@ -165,9 +165,12 @@ def request_approval(request, pk):
     try:
         approvals.request_approval(q, request.user)
         messages.success(request, "Approval requested. An approver will review it.")
-        if ai.enabled():   # give the approver an AI review; failures never block the request
+        if ai.enabled() and request.user.has_perm("dash.use_ai"):
+            # Give the approver an AI review of exactly this request; failures never block it.
             try:
-                ai.review(q.sql, q.database, request.user)
+                result = ai.review(q.sql, q.database, request.user)
+                QueryReview.objects.filter(pk=q.reviews.filter(action="requested").first().pk) \
+                    .update(analysis_id=result["id"])
             except (ai.AIError, runner.QueryError):
                 pass
     except approvals.ApprovalError as e:
@@ -196,8 +199,8 @@ def approvals_page(request):
     pending = list(Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"))
     for q in pending:   # built-in check is cached; AI review was stored when approval was requested
         q.health = analyzer.public(analyzer.analyze(q.sql, q.database or None))
-        latest = QueryAnalysis.objects.filter(sql_hash=q.fingerprint, source="ai").first()
-        q.ai = latest.result if latest else None
+        req = q.reviews.filter(action="requested").select_related("analysis").first()
+        q.ai = req.analysis.result if req and req.analysis and req.sql_hash == q.fingerprint else None
     recent = QueryReview.objects.filter(action__in=["approved", "rejected", "revoked"]) \
         .select_related("query", "actor")[:20]
     return render(request, "dash/approvals.html", {"pending": pending, "recent": recent})

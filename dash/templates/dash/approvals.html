@@ -14,7 +14,7 @@
     </div>
     {% if q.ai %}
       <div class="muted" style="margin-bottom:8px;border-left:3px solid #8a5cd6;padding-left:8px">
-        <b>✨ AI review ({{ q.ai.risk }} risk, est. {{ q.ai.estimated_runtime }}):</b> {{ q.ai.summary }}
+        <b>✨ AI notes</b> <i>(advisory, can be wrong; written from the submitted SQL, so check it yourself)</i>: {{ q.ai.summary }}
         {% for p in q.ai.problems %}<div>• <b>{{ p.title }}</b>: {{ p.detail }}</div>{% endfor %}
         {% if q.ai.suggested_sql %}<div>Suggested rewrite:</div><pre style="white-space:pre-wrap;margin:4px 0">{{ q.ai.suggested_sql }}</pre>{% endif %}
       </div>

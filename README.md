@@ -38,3 +38,35 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 
 ## Tests
 `.venv/bin/python manage.py test`
+
+## Roles and approvals
+Add users in **Admin → Users** and put them in one group:
+
+| Group | Can do |
+|---|---|
+| Viewers | See the dashboard and run approved queries (read-only) |
+| Analysts | Write and run SQL in the editor, save queries, request approval, use AI review |
+| Approvers | Everything Analysts can, plus approve / reject / revoke **other people's** queries |
+
+- Saved queries start as **Draft**. The owner clicks **Request approval**; an approver reviews it on
+  **Approvals**. Only approved queries reach the dashboard and Viewers.
+- Approval is tied to the exact SQL: editing it sends the query back to Draft.
+- Nobody can approve a query they own, submitted, or edited. Every action is logged.
+- Everyone signs in at `/login/` (staff can still use `/admin/`).
+
+## Query health check
+Before every editor run, the app asks MySQL for its plan (EXPLAIN; the query is not run) and shows
+**Fast / Moderate / Slow / Will choke** with fixes: full table scans (with a suggested index),
+joins without an index, `LIKE '%x'`, functions on columns in WHERE, big sorts, and more.
+"Will choke" queries need a second click (**Run anyway**). Thresholds: `HEALTH_WARN_ROWS`,
+`HEALTH_DANGER_ROWS`. Use **Check health** to see it without running.
+
+## AI review (optional, Claude)
+Set `ANTHROPIC_API_KEY` in `.env` to enable **Analyze with AI** (⌘/Ctrl+Shift+A). Approval
+requests get an AI review automatically for the approver.
+- Sent to Anthropic: SQL with comments removed and every string value replaced by a placeholder,
+  the EXPLAIN plan (values redacted), table/column/index names and row counts. Never results.
+- The suggested query must pass the same safety checks and is only placed in the editor, never run.
+  Index ideas are copy-only advice; the app never changes the database.
+- `AI_MODEL` (default `claude-opus-5-5`), `AI_EFFORT`, `AI_DAILY_LIMIT` per user, results cached
+  per SQL for `AI_CACHE_HOURS`. Token usage is stored in Admin → Query analyses.

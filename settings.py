@@ -52,7 +52,9 @@ CACHES = {"default": {"BACKEND": "django.core.cache.backends.filebased.FileBased
                       "LOCATION": BASE_DIR / ".cache"}}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 STATIC_URL = "static/"
-LOGIN_URL = "/admin/login/"
+LOGIN_URL = "/login/"
+LOGIN_REDIRECT_URL = "/"
+LOGOUT_REDIRECT_URL = "/login/"
 USE_TZ = True
 TIME_ZONE = env("TIME_ZONE", "Asia/Kolkata")
 

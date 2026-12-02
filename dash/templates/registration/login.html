@@ -1,0 +1,14 @@
+{% extends "dash/base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<form method="post" class="card" style="max-width:360px;margin:40px auto">
+  {% csrf_token %}
+  <h3><span>Log in to Simple Dash</span></h3>
+  {% if form.errors %}<div class="flash error">Wrong username or password.</div>{% endif %}
+  <label for="id_username">Username</label>{{ form.username }}
+  <p></p>
+  <label for="id_password">Password</label>{{ form.password }}
+  <input type="hidden" name="next" value="{{ next }}">
+  <p></p><button type="submit" style="width:100%">Log in</button>
+</form>
+{% endblock %}
