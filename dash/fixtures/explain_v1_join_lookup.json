@@ -1,0 +1,66 @@
+{
+ "query_block": {
+  "select_id": 1,
+  "cost_info": {
+   "query_cost": "4.34"
+  },
+  "nested_loop": [
+   {
+    "table": {
+     "table_name": "c",
+     "access_type": "index",
+     "possible_keys": [
+      "PRIMARY"
+     ],
+     "key": "centres_cen_date_997701_idx",
+     "used_key_parts": [
+      "date",
+      "status"
+     ],
+     "key_length": "45",
+     "rows_examined_per_scan": 3,
+     "rows_produced_per_join": 3,
+     "filtered": "100.00",
+     "using_index": true,
+     "cost_info": {
+      "read_cost": "1.00",
+      "eval_cost": "0.30",
+      "prefix_cost": "1.30",
+      "data_read_per_join": "5K"
+     },
+     "used_columns": [
+      "id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "s",
+     "access_type": "ALL",
+     "possible_keys": [
+      "student_unique_token_per_centre",
+      "queue_stude_centre__299254_idx",
+      "queue_stude_centre__9e7612_idx",
+      "queue_stude_centre__a2dee6_idx"
+     ],
+     "rows_examined_per_scan": 17,
+     "rows_produced_per_join": 5,
+     "filtered": "10.00",
+     "using_join_buffer": "hash join",
+     "cost_info": {
+      "read_cost": "2.53",
+      "eval_cost": "0.51",
+      "prefix_cost": "4.34",
+      "data_read_per_join": "28K"
+     },
+     "used_columns": [
+      "status",
+      "name",
+      "centre_id"
+     ],
+     "attached_condition": "((`counselqueue`.`s`.`centre_id` = `counselqueue`.`c`.`id`) and (`counselqueue`.`s`.`status` = 'done'))"
+    }
+   }
+  ]
+ }
+}

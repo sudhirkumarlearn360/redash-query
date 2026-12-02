@@ -11,7 +11,7 @@
       <span class="muted">This is your own query. Another approver has to review it.</span>
     {% else %}
       <form method="post" action="{% url 'decide' q.pk %}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-        {% csrf_token %}<input type="hidden" name="next" value="{% url 'approvals' %}">
+        {% csrf_token %}<input type="hidden" name="sql_hash" value="{{ q.fingerprint }}"><input type="hidden" name="next" value="{% url 'approvals' %}">
         <input name="note" placeholder="Note (required to reject)" style="flex:1;min-width:220px">
         <button name="action" value="approve">✓ Approve</button>
         <button name="action" value="reject" class="ghost">✗ Reject</button>

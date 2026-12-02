@@ -1,0 +1,63 @@
+{
+ "query": "/* select#1 */ select `counselqueue`.`queue_student`.`id` AS `id`,`counselqueue`.`queue_student`.`token` AS `token`,`counselqueue`.`queue_student`.`source` AS `source`,`counselqueue`.`queue_student`.`status` AS `status`,`counselqueue`.`queue_student`.`name` AS `name`,`counselqueue`.`queue_student`.`school` AS `school`,`counselqueue`.`queue_student`.`mobile` AS `mobile`,`counselqueue`.`queue_student`.`parent_mobile` AS `parent_mobile`,`counselqueue`.`queue_student`.`email` AS `email`,`counselqueue`.`queue_student`.`stream` AS `stream`,`counselqueue`.`queue_student`.`klass` AS `klass`,`counselqueue`.`queue_student`.`course` AS `course`,`counselqueue`.`queue_student`.`exams` AS `exams`,`counselqueue`.`queue_student`.`clarity` AS `clarity`,`counselqueue`.`queue_student`.`help` AS `help`,`counselqueue`.`queue_student`.`consent` AS `consent`,`counselqueue`.`queue_student`.`consent_at` AS `consent_at`,`counselqueue`.`queue_student`.`checkin_at` AS `checkin_at`,`counselqueue`.`queue_student`.`queue_at` AS `queue_at`,`counselqueue`.`queue_student`.`priority` AS `priority`,`counselqueue`.`queue_student`.`called_at` AS `called_at`,`counselqueue`.`queue_student`.`started_at` AS `started_at`,`counselqueue`.`queue_student`.`ended_at` AS `ended_at`,`counselqueue`.`queue_student`.`recalls` AS `recalls`,`counselqueue`.`queue_student`.`rating` AS `rating`,`counselqueue`.`queue_student`.`outcome` AS `outcome`,`counselqueue`.`queue_student`.`follow_up_on` AS `follow_up_on`,`counselqueue`.`queue_student`.`colleges_discussed` AS `colleges_discussed`,`counselqueue`.`queue_student`.`home_city` AS `home_city`,`counselqueue`.`queue_student`.`target_exam` AS `target_exam`,`counselqueue`.`queue_student`.`budget` AS `budget`,`counselqueue`.`queue_student`.`accompanied_by` AS `accompanied_by`,`counselqueue`.`queue_student`.`access_key` AS `access_key`,`counselqueue`.`queue_student`.`created_at` AS `created_at`,`counselqueue`.`queue_student`.`updated_at` AS `updated_at`,`counselqueue`.`queue_student`.`centre_id` AS `centre_id`,`counselqueue`.`queue_student`.`consent_by_id` AS `consent_by_id`,`counselqueue`.`queue_student`.`counsellor_id` AS `counsellor_id` from `counselqueue`.`queue_student` limit 1001",
+ "query_plan": {
+  "limit": 1001,
+  "inputs": [
+   {
+    "operation": "Table scan on queue_student",
+    "table_name": "queue_student",
+    "access_type": "table",
+    "schema_name": "counselqueue",
+    "used_columns": [
+     "id",
+     "token",
+     "source",
+     "status",
+     "name",
+     "school",
+     "mobile",
+     "parent_mobile",
+     "email",
+     "stream",
+     "klass",
+     "course",
+     "exams",
+     "clarity",
+     "help",
+     "consent",
+     "consent_at",
+     "checkin_at",
+     "queue_at",
+     "priority",
+     "called_at",
+     "started_at",
+     "ended_at",
+     "recalls",
+     "rating",
+     "outcome",
+     "follow_up_on",
+     "colleges_discussed",
+     "home_city",
+     "target_exam",
+     "budget",
+     "accompanied_by",
+     "access_key",
+     "created_at",
+     "updated_at",
+     "centre_id",
+     "consent_by_id",
+     "counsellor_id"
+    ],
+    "estimated_rows": 17.0,
+    "estimated_total_cost": 2.7
+   }
+  ],
+  "operation": "Limit: 1001 row(s)",
+  "access_type": "limit",
+  "limit_offset": 0,
+  "estimated_rows": 17.0,
+  "estimated_total_cost": 2.7
+ },
+ "query_type": "select",
+ "json_schema_version": "2.0"
+}

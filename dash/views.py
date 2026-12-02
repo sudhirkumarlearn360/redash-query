@@ -92,6 +92,8 @@ def query_list(request):
 
 @login_required
 def history(request):
+    if not _is_analyst(request.user):
+        return HttpResponseForbidden("History shows everyone's SQL, so it needs Analyst rights.")
     scope, qs = _scope(request, QueryRun.objects.select_related("user", "query"), "user")
     status = request.GET.get("status", "")
     if status in ("ok", "error"):
@@ -170,7 +172,9 @@ def request_approval(request, pk):
 def decide(request, pk):
     q = get_object_or_404(Query, pk=pk)
     try:
-        approvals.decide(q, request.user, request.POST.get("action", ""), request.POST.get("note", ""))
+        approvals.decide(q, request.user, request.POST.get("action", ""), request.POST.get("note", ""),
+                         seen_hash=request.POST.get("sql_hash", ""))
+        q.refresh_from_db()
         messages.success(request, f"“{q.name}” is now {q.get_status_display().lower()}.")
     except approvals.ApprovalError as e:
         messages.error(request, str(e))

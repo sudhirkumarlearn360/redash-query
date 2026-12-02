@@ -1,0 +1,473 @@
+{
+ "query": "/* select#1 */ select count(0) AS `COUNT(*)` from `mysql`.`columns` `col` join `mysql`.`tables` `tbl` join `mysql`.`schemata` `sch` join `mysql`.`catalogs` `cat` join `mysql`.`collations` `coll` join `mysql`.`character_sets` `cs` join `mysql`.`columns` `col` join `mysql`.`tables` `tbl` join `mysql`.`schemata` `sch` join `mysql`.`catalogs` `cat` join `mysql`.`collations` `coll` join `mysql`.`character_sets` `cs` where ((`tbl`.`id` = `col`.`table_id`) and (`sch`.`id` = `tbl`.`schema_id`) and (`sch`.`catalog_id` = `cat`.`id`) and (`coll`.`id` = `col`.`collation_id`) and (`cs`.`id` = `coll`.`character_set_id`) and (`col`.`table_id` = `tbl`.`id`) and (`tbl`.`schema_id` = `sch`.`id`) and (`sch`.`catalog_id` = `cat`.`id`) and (`coll`.`id` = `col`.`collation_id`) and (`cs`.`id` = `coll`.`character_set_id`) and (0 <> internal_get_view_warning_or_error(`sch`.`name`,`tbl`.`name`,`tbl`.`type`,`tbl`.`options`)) and (0 <> can_access_column(`sch`.`name`,`tbl`.`name`,`col`.`name`)) and (0 <> is_visible_dd_object(`tbl`.`hidden`,(`col`.`hidden` not in ('Visible','User')),`col`.`options`)) and (0 <> internal_get_view_warning_or_error(`sch`.`name`,`tbl`.`name`,`tbl`.`type`,`tbl`.`options`)) and (0 <> can_access_column(`sch`.`name`,`tbl`.`name`,`col`.`name`)) and (0 <> is_visible_dd_object(`tbl`.`hidden`,(`col`.`hidden` not in ('Visible','User')),`col`.`options`)))",
+ "query_plan": {
+  "inputs": [
+   {
+    "inputs": [
+     {
+      "inputs": [
+       {
+        "inputs": [
+         {
+          "inputs": [
+           {
+            "inputs": [
+             {
+              "inputs": [
+               {
+                "inputs": [
+                 {
+                  "inputs": [
+                   {
+                    "inputs": [
+                     {
+                      "inputs": [
+                       {
+                        "inputs": [
+                         {
+                          "alias": "col",
+                          "operation": "Table scan on col",
+                          "table_name": "columns",
+                          "access_type": "table",
+                          "schema_name": "mysql",
+                          "used_columns": [
+                           "table_id",
+                           "name",
+                           "collation_id",
+                           "hidden",
+                           "options"
+                          ],
+                          "estimated_rows": 8734.0,
+                          "estimated_total_cost": 934.141739070162
+                         }
+                        ],
+                        "condition": "(col.collation_id is not null)",
+                        "operation": "Filter: (col.collation_id is not null)",
+                        "access_type": "filter",
+                        "estimated_rows": 8734.0,
+                        "filter_columns": [
+                         "col.collation_id"
+                        ],
+                        "estimated_total_cost": 934.141739070162
+                       },
+                       {
+                        "inputs": [
+                         {
+                          "alias": "cat",
+                          "covering": true,
+                          "operation": "Covering index scan on cat using name",
+                          "index_name": "name",
+                          "table_name": "catalogs",
+                          "access_type": "index",
+                          "schema_name": "mysql",
+                          "used_columns": [
+                           "id"
+                          ],
+                          "estimated_rows": 1.0,
+                          "index_access_type": "index_scan",
+                          "estimated_total_cost": 0.35000762939453123
+                         },
+                         {
+                          "alias": "cat",
+                          "heading": "Hash",
+                          "covering": true,
+                          "operation": "Covering index scan on cat using name",
+                          "index_name": "name",
+                          "table_name": "catalogs",
+                          "access_type": "index",
+                          "schema_name": "mysql",
+                          "used_columns": [
+                           "id"
+                          ],
+                          "estimated_rows": 1.0,
+                          "index_access_type": "index_scan",
+                          "estimated_total_cost": 0.35
+                         }
+                        ],
+                        "heading": "Hash",
+                        "join_type": "inner join",
+                        "operation": "Inner hash join (no condition)",
+                        "access_type": "join",
+                        "join_columns": [],
+                        "estimated_rows": 1.0,
+                        "hash_condition": [],
+                        "join_algorithm": "hash",
+                        "estimated_total_cost": 0.7000076293945312
+                       }
+                      ],
+                      "join_type": "inner join",
+                      "operation": "Inner hash join (no condition)",
+                      "access_type": "join",
+                      "join_columns": [],
+                      "estimated_rows": 8734.0,
+                      "hash_condition": [],
+                      "join_algorithm": "hash",
+                      "estimated_total_cost": 934.8417466995564
+                     },
+                     {
+                      "alias": "coll",
+                      "covering": false,
+                      "operation": "Single-row index lookup on coll using PRIMARY (id = col.collation_id)",
+                      "index_name": "PRIMARY",
+                      "table_name": "collations",
+                      "access_type": "index",
+                      "key_columns": [
+                       "id"
+                      ],
+                      "schema_name": "mysql",
+                      "used_columns": [
+                       "id",
+                       "character_set_id"
+                      ],
+                      "estimated_rows": 1.0,
+                      "lookup_condition": "id = col.collation_id",
+                      "index_access_type": "index_lookup",
+                      "lookup_references": [
+                       "mysql.col.collation_id"
+                      ],
+                      "estimated_total_cost": 0.2500114495076712
+                     }
+                    ],
+                    "join_type": "inner join",
+                    "operation": "Nested loop inner join",
+                    "access_type": "join",
+                    "estimated_rows": 8734.0,
+                    "join_algorithm": "nested_loop",
+                    "estimated_total_cost": 3991.7417466995566
+                   },
+                   {
+                    "alias": "cs",
+                    "covering": true,
+                    "operation": "Single-row covering index lookup on cs using PRIMARY (id = coll.character_set_id)",
+                    "index_name": "PRIMARY",
+                    "table_name": "character_sets",
+                    "access_type": "index",
+                    "key_columns": [
+                     "id"
+                    ],
+                    "schema_name": "mysql",
+                    "used_columns": [
+                     "id"
+                    ],
+                    "estimated_rows": 1.0,
+                    "lookup_condition": "id = coll.character_set_id",
+                    "index_access_type": "index_lookup",
+                    "lookup_references": [
+                     "mysql.coll.character_set_id"
+                    ],
+                    "estimated_total_cost": 0.2500114495076712
+                   }
+                  ],
+                  "join_type": "inner join",
+                  "operation": "Nested loop inner join",
+                  "access_type": "join",
+                  "estimated_rows": 8734.0,
+                  "join_algorithm": "nested_loop",
+                  "estimated_total_cost": 7048.641746699557
+                 },
+                 {
+                  "inputs": [
+                   {
+                    "alias": "tbl",
+                    "covering": false,
+                    "operation": "Single-row index lookup on tbl using PRIMARY (id = col.table_id)",
+                    "index_name": "PRIMARY",
+                    "table_name": "tables",
+                    "access_type": "index",
+                    "key_columns": [
+                     "id"
+                    ],
+                    "schema_name": "mysql",
+                    "used_columns": [
+                     "id",
+                     "schema_id",
+                     "name",
+                     "type",
+                     "hidden",
+                     "options"
+                    ],
+                    "estimated_rows": 1.0,
+                    "lookup_condition": "id = col.table_id",
+                    "index_access_type": "index_lookup",
+                    "lookup_references": [
+                     "mysql.col.table_id"
+                    ],
+                    "estimated_total_cost": 0.36639075985249875
+                   }
+                  ],
+                  "condition": "(0 <> is_visible_dd_object(tbl.hidden,(col.hidden not in ('Visible','User')),col.`options`))",
+                  "operation": "Filter: (0 <> is_visible_dd_object(tbl.hidden,(col.hidden not in ('Visible','User')),col.`options`))",
+                  "access_type": "filter",
+                  "estimated_rows": 1.0,
+                  "filter_columns": [
+                   "col.`options`",
+                   "col.hidden",
+                   "tbl.hidden"
+                  ],
+                  "estimated_total_cost": 0.36639075985249875
+                 }
+                ],
+                "join_type": "inner join",
+                "operation": "Nested loop inner join",
+                "access_type": "join",
+                "estimated_rows": 8734.0,
+                "join_algorithm": "nested_loop",
+                "estimated_total_cost": 11121.998643251281
+               },
+               {
+                "inputs": [
+                 {
+                  "alias": "sch",
+                  "covering": false,
+                  "operation": "Single-row index lookup on sch using PRIMARY (id = tbl.schema_id)",
+                  "index_name": "PRIMARY",
+                  "table_name": "schemata",
+                  "access_type": "index",
+                  "key_columns": [
+                   "id"
+                  ],
+                  "schema_name": "mysql",
+                  "used_columns": [
+                   "id",
+                   "catalog_id",
+                   "name"
+                  ],
+                  "estimated_rows": 1.0,
+                  "lookup_condition": "id = tbl.schema_id",
+                  "index_access_type": "index_lookup",
+                  "lookup_references": [
+                   "mysql.tbl.schema_id"
+                  ],
+                  "estimated_total_cost": 0.2500114495076712
+                 }
+                ],
+                "condition": "((sch.catalog_id = cat.id) and (0 <> internal_get_view_warning_or_error(sch.`name`,tbl.`name`,tbl.`type`,tbl.`options`)) and (0 <> can_access_column(sch.`name`,tbl.`name`,col.`name`)))",
+                "operation": "Filter: ((sch.catalog_id = cat.id) and (0 <> internal_get_view_warning_or_error(sch.`name`,tbl.`name`,tbl.`type`,tbl.`options`)) and (0 <> can_access_column(sch.`name`,tbl.`name`,col.`name`)))",
+                "access_type": "filter",
+                "estimated_rows": 1.0,
+                "filter_columns": [
+                 "cat.id",
+                 "col.`name`",
+                 "sch.`name`",
+                 "sch.catalog_id",
+                 "tbl.`name`",
+                 "tbl.`options`",
+                 "tbl.`type`"
+                ],
+                "estimated_total_cost": 0.2500114495076712
+               }
+              ],
+              "join_type": "inner join",
+              "operation": "Nested loop inner join",
+              "access_type": "join",
+              "estimated_rows": 8734.0,
+              "join_algorithm": "nested_loop",
+              "estimated_total_cost": 14178.898643251281
+             },
+             {
+              "alias": "sch",
+              "covering": true,
+              "operation": "Covering index lookup on sch using catalog_id (catalog_id = cat.id)",
+              "index_name": "catalog_id",
+              "table_name": "schemata",
+              "access_type": "index",
+              "key_columns": [
+               "catalog_id"
+              ],
+              "schema_name": "mysql",
+              "used_columns": [
+               "id",
+               "catalog_id",
+               "name"
+              ],
+              "estimated_rows": 13.0,
+              "lookup_condition": "catalog_id = cat.id",
+              "index_access_type": "index_lookup",
+              "lookup_references": [
+               "mysql.cat.id"
+              ],
+              "estimated_total_cost": 0.32514884359972523
+             }
+            ],
+            "join_type": "inner join",
+            "operation": "Nested loop inner join",
+            "access_type": "join",
+            "estimated_rows": 113542.0,
+            "join_algorithm": "nested_loop",
+            "estimated_total_cost": 28371.648643251283
+           },
+           {
+            "inputs": [
+             {
+              "alias": "tbl",
+              "covering": false,
+              "operation": "Index lookup on tbl using schema_id (schema_id = sch.id)",
+              "index_name": "schema_id",
+              "table_name": "tables",
+              "access_type": "index",
+              "key_columns": [
+               "schema_id"
+              ],
+              "schema_name": "mysql",
+              "used_columns": [
+               "id",
+               "schema_id",
+               "name",
+               "type",
+               "hidden",
+               "options"
+              ],
+              "estimated_rows": 173.22222900390625,
+              "lookup_condition": "schema_id = sch.id",
+              "index_access_type": "index_lookup",
+              "lookup_references": [
+               "mysql.sch.id"
+              ],
+              "estimated_total_cost": 57.11868704500783
+             }
+            ],
+            "condition": "(0 <> internal_get_view_warning_or_error(sch.`name`,tbl.`name`,tbl.`type`,tbl.`options`))",
+            "operation": "Filter: (0 <> internal_get_view_warning_or_error(sch.`name`,tbl.`name`,tbl.`type`,tbl.`options`))",
+            "access_type": "filter",
+            "estimated_rows": 173.22222900390625,
+            "filter_columns": [
+             "sch.`name`",
+             "tbl.`name`",
+             "tbl.`options`",
+             "tbl.`type`"
+            ],
+            "estimated_total_cost": 57.11868704500783
+           }
+          ],
+          "join_type": "inner join",
+          "operation": "Nested loop inner join",
+          "access_type": "join",
+          "estimated_rows": 19667998.325561523,
+          "join_algorithm": "nested_loop",
+          "estimated_total_cost": 8480524.123440782
+         },
+         {
+          "inputs": [
+           {
+            "alias": "col",
+            "covering": false,
+            "operation": "Index lookup on col using table_id (table_id = tbl.id)",
+            "index_name": "table_id",
+            "table_name": "columns",
+            "access_type": "index",
+            "key_columns": [
+             "table_id"
+            ],
+            "schema_name": "mysql",
+            "used_columns": [
+             "table_id",
+             "name",
+             "collation_id",
+             "hidden",
+             "options"
+            ],
+            "estimated_rows": 8.53763484954834,
+            "lookup_condition": "table_id = tbl.id",
+            "index_access_type": "index_lookup",
+            "lookup_references": [
+             "mysql.tbl.id"
+            ],
+            "estimated_total_cost": 2.3047073232735413
+           }
+          ],
+          "condition": "((0 <> can_access_column(sch.`name`,tbl.`name`,col.`name`)) and (0 <> is_visible_dd_object(tbl.hidden,(col.hidden not in ('Visible','User')),col.`options`)) and (col.collation_id is not null))",
+          "operation": "Filter: ((0 <> can_access_column(sch.`name`,tbl.`name`,col.`name`)) and (0 <> is_visible_dd_object(tbl.hidden,(col.hidden not in ('Visible','User')),col.`options`)) and (col.collation_id is not null))",
+          "access_type": "filter",
+          "estimated_rows": 8.53763484954834,
+          "filter_columns": [
+           "col.`name`",
+           "col.`options`",
+           "col.collation_id",
+           "col.hidden",
+           "sch.`name`",
+           "tbl.`name`",
+           "tbl.hidden"
+          ],
+          "estimated_total_cost": 2.3047073232735413
+         }
+        ],
+        "join_type": "inner join",
+        "operation": "Nested loop inner join",
+        "access_type": "join",
+        "estimated_rows": 167918187.92517245,
+        "join_algorithm": "nested_loop",
+        "estimated_total_cost": 70601321.83724794
+       },
+       {
+        "alias": "coll",
+        "covering": false,
+        "operation": "Single-row index lookup on coll using PRIMARY (id = col.collation_id)",
+        "index_name": "PRIMARY",
+        "table_name": "collations",
+        "access_type": "index",
+        "key_columns": [
+         "id"
+        ],
+        "schema_name": "mysql",
+        "used_columns": [
+         "id",
+         "character_set_id"
+        ],
+        "estimated_rows": 1.0,
+        "lookup_condition": "id = col.collation_id",
+        "index_access_type": "index_lookup",
+        "lookup_references": [
+         "mysql.col.collation_id"
+        ],
+        "estimated_total_cost": 2.8624364706028865e-05
+       }
+      ],
+      "join_type": "inner join",
+      "operation": "Nested loop inner join",
+      "access_type": "join",
+      "estimated_rows": 167918187.92517245,
+      "join_algorithm": "nested_loop",
+      "estimated_total_cost": 87397947.08121713
+     },
+     {
+      "alias": "cs",
+      "covering": true,
+      "operation": "Single-row covering index lookup on cs using PRIMARY (id = coll.character_set_id)",
+      "index_name": "PRIMARY",
+      "table_name": "character_sets",
+      "access_type": "index",
+      "key_columns": [
+       "id"
+      ],
+      "schema_name": "mysql",
+      "used_columns": [
+       "id"
+      ],
+      "estimated_rows": 1.0,
+      "lookup_condition": "id = coll.character_set_id",
+      "index_access_type": "index_lookup",
+      "lookup_references": [
+       "mysql.coll.character_set_id"
+      ],
+      "estimated_total_cost": 2.8624364706028865e-05
+     }
+    ],
+    "join_type": "inner join",
+    "operation": "Nested loop inner join",
+    "access_type": "join",
+    "estimated_rows": 167918187.92517245,
+    "join_algorithm": "nested_loop",
+    "estimated_total_cost": 104194572.32518631
+   }
+  ],
+  "functions": [
+   "count(0)"
+  ],
+  "operation": "Aggregate: count(0)",
+  "access_type": "aggregate",
+  "estimated_rows": 1.0,
+  "estimated_total_cost": 142885399.03605554
+ },
+ "query_type": "select",
+ "json_schema_version": "2.0"
+}

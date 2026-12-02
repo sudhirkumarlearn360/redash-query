@@ -1,0 +1,390 @@
+{
+ "query_block": {
+  "select_id": 1,
+  "cost_info": {
+   "query_cost": "104194572.32"
+  },
+  "nested_loop": [
+   {
+    "table": {
+     "table_name": "cat",
+     "access_type": "index",
+     "possible_keys": [
+      "PRIMARY"
+     ],
+     "key": "name",
+     "used_key_parts": [
+      "name"
+     ],
+     "key_length": "194",
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 1,
+     "filtered": "100.00",
+     "using_index": true,
+     "cost_info": {
+      "read_cost": "0.25",
+      "eval_cost": "0.10",
+      "prefix_cost": "0.35",
+      "data_read_per_join": "224"
+     },
+     "used_columns": [
+      "id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "cat",
+     "access_type": "index",
+     "possible_keys": [
+      "PRIMARY"
+     ],
+     "key": "name",
+     "used_key_parts": [
+      "name"
+     ],
+     "key_length": "194",
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 1,
+     "filtered": "100.00",
+     "using_index": true,
+     "using_join_buffer": "hash join",
+     "cost_info": {
+      "read_cost": "0.25",
+      "eval_cost": "0.10",
+      "prefix_cost": "0.70",
+      "data_read_per_join": "224"
+     },
+     "used_columns": [
+      "id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "col",
+     "access_type": "ALL",
+     "possible_keys": [
+      "table_id",
+      "table_id_2",
+      "collation_id"
+     ],
+     "rows_examined_per_scan": 8734,
+     "rows_produced_per_join": 8734,
+     "filtered": "100.00",
+     "using_join_buffer": "hash join",
+     "cost_info": {
+      "read_cost": "60.74",
+      "eval_cost": "873.40",
+      "prefix_cost": "934.84",
+      "data_read_per_join": "55M"
+     },
+     "used_columns": [
+      "table_id",
+      "name",
+      "collation_id",
+      "hidden",
+      "options"
+     ],
+     "attached_condition": "(`mysql`.`col`.`collation_id` is not null)"
+    }
+   },
+   {
+    "table": {
+     "table_name": "coll",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY",
+      "character_set_id"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.col.collation_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 8734,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "2183.50",
+      "eval_cost": "873.40",
+      "prefix_cost": "3991.74",
+      "data_read_per_join": "1M"
+     },
+     "used_columns": [
+      "id",
+      "character_set_id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "cs",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.coll.character_set_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 8734,
+     "filtered": "100.00",
+     "using_index": true,
+     "cost_info": {
+      "read_cost": "2183.50",
+      "eval_cost": "873.40",
+      "prefix_cost": "7048.64",
+      "data_read_per_join": "53M"
+     },
+     "used_columns": [
+      "id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "tbl",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY",
+      "schema_id"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.col.table_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 8734,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "3199.96",
+      "eval_cost": "873.40",
+      "prefix_cost": "11122.00",
+      "data_read_per_join": "267M"
+     },
+     "used_columns": [
+      "id",
+      "schema_id",
+      "name",
+      "type",
+      "hidden",
+      "options"
+     ],
+     "attached_condition": "(0 <> is_visible_dd_object(`mysql`.`tbl`.`hidden`,(`mysql`.`col`.`hidden` not in ('Visible','User')),`mysql`.`col`.`options`))"
+    }
+   },
+   {
+    "table": {
+     "table_name": "sch",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY",
+      "catalog_id"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.tbl.schema_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 8734,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "2183.50",
+      "eval_cost": "873.40",
+      "prefix_cost": "14178.90",
+      "data_read_per_join": "2M"
+     },
+     "used_columns": [
+      "id",
+      "catalog_id",
+      "name"
+     ],
+     "attached_condition": "((`mysql`.`sch`.`catalog_id` = `mysql`.`cat`.`id`) and (0 <> internal_get_view_warning_or_error(`mysql`.`sch`.`name`,`mysql`.`tbl`.`name`,`mysql`.`tbl`.`type`,`mysql`.`tbl`.`options`)) and (0 <> can_access_column(`mysql`.`sch`.`name`,`mysql`.`tbl`.`name`,`mysql`.`col`.`name`)))"
+    }
+   },
+   {
+    "table": {
+     "table_name": "sch",
+     "access_type": "ref",
+     "possible_keys": [
+      "PRIMARY",
+      "catalog_id"
+     ],
+     "key": "catalog_id",
+     "used_key_parts": [
+      "catalog_id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.cat.id"
+     ],
+     "rows_examined_per_scan": 13,
+     "rows_produced_per_join": 113542,
+     "filtered": "100.00",
+     "using_index": true,
+     "cost_info": {
+      "read_cost": "2838.55",
+      "eval_cost": "11354.20",
+      "prefix_cost": "28371.65",
+      "data_read_per_join": "27M"
+     },
+     "used_columns": [
+      "id",
+      "catalog_id",
+      "name"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "tbl",
+     "access_type": "ref",
+     "possible_keys": [
+      "PRIMARY",
+      "schema_id"
+     ],
+     "key": "schema_id",
+     "used_key_parts": [
+      "schema_id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.sch.id"
+     ],
+     "rows_examined_per_scan": 173,
+     "rows_produced_per_join": 19667998,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "6485352.64",
+      "eval_cost": "1966799.83",
+      "prefix_cost": "8480524.12",
+      "data_read_per_join": "588G"
+     },
+     "used_columns": [
+      "id",
+      "schema_id",
+      "name",
+      "type",
+      "hidden",
+      "options"
+     ],
+     "attached_condition": "(0 <> internal_get_view_warning_or_error(`mysql`.`sch`.`name`,`mysql`.`tbl`.`name`,`mysql`.`tbl`.`type`,`mysql`.`tbl`.`options`))"
+    }
+   },
+   {
+    "table": {
+     "table_name": "col",
+     "access_type": "ref",
+     "possible_keys": [
+      "table_id",
+      "table_id_2",
+      "collation_id"
+     ],
+     "key": "table_id",
+     "used_key_parts": [
+      "table_id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.tbl.id"
+     ],
+     "rows_examined_per_scan": 8,
+     "rows_produced_per_join": 167918187,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "45328978.92",
+      "eval_cost": "16791818.79",
+      "prefix_cost": "70601321.84",
+      "data_read_per_join": "1T"
+     },
+     "used_columns": [
+      "table_id",
+      "name",
+      "collation_id",
+      "hidden",
+      "options"
+     ],
+     "attached_condition": "(((0 <> can_access_column(`mysql`.`sch`.`name`,`mysql`.`tbl`.`name`,`mysql`.`col`.`name`)) and (0 <> is_visible_dd_object(`mysql`.`tbl`.`hidden`,(`mysql`.`col`.`hidden` not in ('Visible','User')),`mysql`.`col`.`options`))) and (`mysql`.`col`.`collation_id` is not null))"
+    }
+   },
+   {
+    "table": {
+     "table_name": "coll",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY",
+      "character_set_id"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.col.collation_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 167918187,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "4806.45",
+      "eval_cost": "16791818.79",
+      "prefix_cost": "87397947.08",
+      "data_read_per_join": "36G"
+     },
+     "used_columns": [
+      "id",
+      "character_set_id"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "cs",
+     "access_type": "eq_ref",
+     "possible_keys": [
+      "PRIMARY"
+     ],
+     "key": "PRIMARY",
+     "used_key_parts": [
+      "id"
+     ],
+     "key_length": "8",
+     "ref": [
+      "mysql.coll.character_set_id"
+     ],
+     "rows_examined_per_scan": 1,
+     "rows_produced_per_join": 167918187,
+     "filtered": "100.00",
+     "using_index": true,
+     "cost_info": {
+      "read_cost": "4806.45",
+      "eval_cost": "16791818.79",
+      "prefix_cost": "104194572.33",
+      "data_read_per_join": "997G"
+     },
+     "used_columns": [
+      "id"
+     ]
+    }
+   }
+  ]
+ }
+}

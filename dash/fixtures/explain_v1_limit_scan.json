@@ -1,0 +1,61 @@
+{
+ "query_block": {
+  "select_id": 1,
+  "cost_info": {
+   "query_cost": "2.70"
+  },
+  "table": {
+   "table_name": "queue_student",
+   "access_type": "ALL",
+   "rows_examined_per_scan": 17,
+   "rows_produced_per_join": 17,
+   "filtered": "100.00",
+   "cost_info": {
+    "read_cost": "1.00",
+    "eval_cost": "1.70",
+    "prefix_cost": "2.70",
+    "data_read_per_join": "93K"
+   },
+   "used_columns": [
+    "id",
+    "token",
+    "source",
+    "status",
+    "name",
+    "school",
+    "mobile",
+    "parent_mobile",
+    "email",
+    "stream",
+    "klass",
+    "course",
+    "exams",
+    "clarity",
+    "help",
+    "consent",
+    "consent_at",
+    "checkin_at",
+    "queue_at",
+    "priority",
+    "called_at",
+    "started_at",
+    "ended_at",
+    "recalls",
+    "rating",
+    "outcome",
+    "follow_up_on",
+    "colleges_discussed",
+    "home_city",
+    "target_exam",
+    "budget",
+    "accompanied_by",
+    "access_key",
+    "created_at",
+    "updated_at",
+    "centre_id",
+    "consent_by_id",
+    "counsellor_id"
+   ]
+  }
+ }
+}

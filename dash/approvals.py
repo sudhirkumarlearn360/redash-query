@@ -42,8 +42,17 @@ def request_approval(query, user):
 
 
 @transaction.atomic
-def decide(query, reviewer, action, note=""):
-    """action: approve | reject | revoke"""
+def decide(query, reviewer, action, note="", seen_hash=""):
+    """action: approve | reject | revoke.
+    seen_hash is the fingerprint of the SQL the reviewer was shown; if the query changed
+    since (edited and re-requested), the decision is refused instead of applying to unseen SQL."""
+    query = Query.objects.select_for_update().get(pk=query.pk)   # serialise concurrent decisions
+    if not seen_hash or seen_hash != query.fingerprint:
+        raise ApprovalError("This query changed after you opened it. Reload and review the current SQL.")
+    if action == "approve":
+        last_request = query.reviews.filter(action="requested").first()
+        if not last_request or last_request.sql_hash != query.fingerprint:
+            raise ApprovalError("The SQL differs from what was submitted for approval. Ask the owner to re-request.")
     if not can_approve(reviewer, query):
         raise ApprovalError("You can't review this query (you need approver rights, and it can't be your own).")
     note = (note or "").strip()

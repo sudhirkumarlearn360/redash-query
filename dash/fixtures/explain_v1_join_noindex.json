@@ -1,0 +1,52 @@
+{
+ "query_block": {
+  "select_id": 1,
+  "cost_info": {
+   "query_cost": "5.60"
+  },
+  "nested_loop": [
+   {
+    "table": {
+     "table_name": "n",
+     "access_type": "ALL",
+     "rows_examined_per_scan": 2,
+     "rows_produced_per_join": 2,
+     "filtered": "100.00",
+     "cost_info": {
+      "read_cost": "1.00",
+      "eval_cost": "0.20",
+      "prefix_cost": "1.20",
+      "data_read_per_join": "1K"
+     },
+     "used_columns": [
+      "id",
+      "created_at"
+     ]
+    }
+   },
+   {
+    "table": {
+     "table_name": "s",
+     "access_type": "ALL",
+     "possible_keys": [
+      "queue_stude_checkin_e6e6a2_idx"
+     ],
+     "rows_examined_per_scan": 17,
+     "rows_produced_per_join": 11,
+     "filtered": "33.33",
+     "range_checked_for_each_record": "index map: 0x100",
+     "cost_info": {
+      "read_cost": "1.00",
+      "eval_cost": "1.13",
+      "prefix_cost": "5.60",
+      "data_read_per_join": "62K"
+     },
+     "used_columns": [
+      "name",
+      "checkin_at"
+     ]
+    }
+   }
+  ]
+ }
+}

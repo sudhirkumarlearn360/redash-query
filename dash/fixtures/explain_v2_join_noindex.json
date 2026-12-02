@@ -1,0 +1,55 @@
+{
+ "query": "/* select#1 */ select `s`.`name` AS `name`,`n`.`id` AS `id` from `counselqueue`.`queue_student` `s` join `counselqueue`.`queue_note` `n` where (`n`.`created_at` > `s`.`checkin_at`)",
+ "query_plan": {
+  "inputs": [
+   {
+    "alias": "n",
+    "operation": "Table scan on n",
+    "table_name": "queue_note",
+    "access_type": "table",
+    "schema_name": "counselqueue",
+    "used_columns": [
+     "id",
+     "created_at"
+    ],
+    "estimated_rows": 2.0,
+    "estimated_total_cost": 1.2
+   },
+   {
+    "inputs": [
+     {
+      "alias": "s",
+      "operation": "Index range scan on s (re-planned for each iteration)",
+      "table_name": "queue_student",
+      "access_type": "index",
+      "schema_name": "counselqueue",
+      "used_columns": [
+       "name",
+       "checkin_at"
+      ],
+      "estimated_rows": 17.0,
+      "index_access_type": "dynamic_index_range_scan",
+      "estimated_total_cost": 0.7833660304546356
+     }
+    ],
+    "condition": "(n.created_at > s.checkin_at)",
+    "operation": "Filter: (n.created_at > s.checkin_at)",
+    "access_type": "filter",
+    "estimated_rows": 5.666099905967712,
+    "filter_columns": [
+     "n.created_at",
+     "s.checkin_at"
+    ],
+    "estimated_total_cost": 0.7833660304546356
+   }
+  ],
+  "join_type": "inner join",
+  "operation": "Nested loop inner join",
+  "access_type": "join",
+  "estimated_rows": 11.332199811935425,
+  "join_algorithm": "nested_loop",
+  "estimated_total_cost": 5.6001220703125005
+ },
+ "query_type": "select",
+ "json_schema_version": "2.0"
+}

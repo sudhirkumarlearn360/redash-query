@@ -176,7 +176,10 @@ class ApprovalTests(TestCase):
         return client
 
     def post(self, user, url, data=None):
-        return self.as_(user).post(url, data or {}, HTTP_HOST="localhost")
+        data = dict(data or {})
+        if url.endswith("/decide/") and "sql_hash" not in data:   # the SQL the reviewer was shown
+            data["sql_hash"] = Query.objects.get(pk=int(url.split("/")[2])).fingerprint
+        return self.as_(user).post(url, data, HTTP_HOST="localhost")
 
     def get(self, user, url):
         return self.as_(user).get(url, HTTP_HOST="localhost")
@@ -283,3 +286,22 @@ class ApprovalTests(TestCase):
         self._approve()
         actions = list(self.q.reviews.order_by("created").values_list("action", flat=True))
         self.assertEqual(actions, ["requested", "approved"])
+
+    def test_decision_on_changed_sql_is_refused(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        seen = Query.objects.get(pk=self.q.pk).fingerprint
+        # Owner edits (resets to draft) and re-requests while the approver still has the old page open.
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 666",
+                                                       "chart": "table", "position": 0})
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve", "sql_hash": seen})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)     # not approved: approver never saw SELECT 666
+
+    def test_history_needs_analyst(self):
+        self.assertEqual(self.get(self.viewer, "/history/").status_code, 403)
+        self.assertEqual(self.get(self.analyst, "/history/").status_code, 200)
+
+    def test_admin_cannot_set_approval_fields(self):
+        from .admin import QueryAdmin
+        self.assertTrue({"status", "approved_hash", "approved_by"} <= set(QueryAdmin.readonly_fields))

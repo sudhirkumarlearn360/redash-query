@@ -1,0 +1,38 @@
+{
+ "query_block": {
+  "select_id": 1,
+  "cost_info": {
+   "query_cost": "2.70"
+  },
+  "ordering_operation": {
+   "using_filesort": true,
+   "grouping_operation": {
+    "using_temporary_table": true,
+    "using_filesort": false,
+    "table": {
+     "table_name": "queue_student",
+     "access_type": "ALL",
+     "possible_keys": [
+      "queue_stude_centre__299254_idx",
+      "queue_stude_counsel_755a59_idx"
+     ],
+     "rows_examined_per_scan": 17,
+     "rows_produced_per_join": 1,
+     "filtered": "11.11",
+     "cost_info": {
+      "read_cost": "2.51",
+      "eval_cost": "0.19",
+      "prefix_cost": "2.70",
+      "data_read_per_join": "10K"
+     },
+     "used_columns": [
+      "id",
+      "status",
+      "name"
+     ],
+     "attached_condition": "(`counselqueue`.`queue_student`.`name` like '%a%')"
+    }
+   }
+  }
+ }
+}

@@ -1,0 +1,52 @@
+{
+ "query": "/* select#1 */ select `counselqueue`.`queue_student`.`status` AS `status`,count(0) AS `COUNT(*)` from `counselqueue`.`queue_student` where (`counselqueue`.`queue_student`.`name` like '%a%') group by `counselqueue`.`queue_student`.`status` order by count(0) desc",
+ "query_plan": {
+  "inputs": [
+   {
+    "inputs": [
+     {
+      "inputs": [
+       {
+        "inputs": [
+         {
+          "operation": "Table scan on queue_student",
+          "table_name": "queue_student",
+          "access_type": "table",
+          "schema_name": "counselqueue",
+          "used_columns": [
+           "id",
+           "status",
+           "name"
+          ],
+          "estimated_rows": 17.0,
+          "estimated_total_cost": 2.7
+         }
+        ],
+        "condition": "(queue_student.`name` like '%a%')",
+        "operation": "Filter: (queue_student.`name` like '%a%')",
+        "access_type": "filter",
+        "estimated_rows": 1.8887000530958176,
+        "filter_columns": [
+         "counselqueue.queue_student.`name`"
+        ],
+        "estimated_total_cost": 2.7
+       }
+      ],
+      "operation": "Aggregate using temporary table",
+      "access_type": "temp_table_aggregate"
+     }
+    ],
+    "operation": "Table scan on <temporary>",
+    "table_name": "<temporary>",
+    "access_type": "table"
+   }
+  ],
+  "operation": "Sort: COUNT(*) DESC",
+  "access_type": "sort",
+  "sort_fields": [
+   "COUNT(*) DESC"
+  ]
+ },
+ "query_type": "select",
+ "json_schema_version": "2.0"
+}
