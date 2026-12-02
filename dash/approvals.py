@@ -45,10 +45,10 @@ def record_health(query, level):
         query.health_level = level
 
 
-def gate(user, sql, database, confirm=False, allow_override=True, limit=False):
+def gate(user, sql, database, confirm=False, allow_override=True, limit=False, guard=True):
     """-> (verdict, health). verdict: ok | needs_confirm | needs_approval | override.
     limit=True (the 'Limit N' tick box) is checked as the limited query MySQL will actually run."""
-    health = analyzer.analyze(sql, database or None, limit=limit)
+    health = analyzer.analyze(sql, database or None, limit=limit, guard=guard)   # guard=False for downloads
     if not is_heavy(health["level"]) or approved_sql(database, sql):
         return OK, health
     if allow_override and user.has_perm("dash.approve_query"):

@@ -679,7 +679,9 @@ def download_adhoc(request):
     sql, db, limit = body.get("sql", ""), body.get("database") or "", body.get("limit") is True
     query_id = _int(body.get("query_id"))
     query = Query.objects.filter(pk=query_id).first() if query_id else None
-    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit)
+    # Gate exactly what the download runs: no browser cap, so no 'LIMIT 100001' in the plan either.
+    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit,
+                                     guard=False)
     if verdict in (approvals.NEEDS_APPROVAL, approvals.NEEDS_CONFIRM):
         return JsonResponse({"error": "Heavy query: it needs approval before it can run or be downloaded.",
                              verdict: True, "health": analyzer.public(health)}, status=409)
@@ -694,8 +696,7 @@ def download_saved(request, pk):
     q = get_object_or_404(Query, pk=pk)
     if not request.user.has_perm("dash.download_data"):
         return JsonResponse({"error": "You don't have permission to download data."}, status=403)
-    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False)
-    approvals.record_health(q, health["level"])
+    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False, guard=False)
     if verdict != approvals.OK:
         return JsonResponse({"error": f"Heavy query ({health['label']}): it can be downloaded once an approver "
                                       "approves it.", "needs_approval": True}, status=409)

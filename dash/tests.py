@@ -174,7 +174,7 @@ class CheckSqlTests(TestCase):
             check_sql("SELECT 1; DROP TABLE t")
 
 
-def fake_analyze(sql, database=None, limit=False):
+def fake_analyze(sql, database=None, limit=False, guard=True):
     """Test double for the health check: SQL mentioning 'big' is heavy (Will choke)."""
     heavy = "big" in (sql or "").lower()
     return {"level": "choke" if heavy else "fast", "label": "Will choke" if heavy else "Fast", "estimate": "",
@@ -825,7 +825,7 @@ class CacheVersionTests(TestCase):
                 return [meta["row"]]
             return [("queue_student", "id")]
 
-        def fake_explain(s, db, limit=False):
+        def fake_explain(s, db, limit=False, guard=True):
             calls["explain"] += 1
             return _fixture("explain_v2_join_lookup"), s
 
@@ -1234,6 +1234,29 @@ class ExportTests(TestCase):
         self.assertIn("control characters", notes)
         self.assertEqual(counter.rows, 2)
 
+    def test_formula_guard_covers_column_names_and_binary(self):
+        import csv
+        import io
+        from openpyxl import load_workbook
+        data, _ = self._write("csv", ["=HYPERLINK(\"http://x\")", "ok"], [[b"=cmd|' /C calc'!A0", b"\xff"]])
+        back = list(csv.reader(data.decode("utf-8-sig").splitlines()))
+        self.assertTrue(back[0][0].startswith("'="))
+        self.assertTrue(back[1][0].startswith("'="))
+        self.assertEqual(back[1][1], "0xff")
+        data, _ = self._write("xlsx", ["=HYPERLINK(\"http://x\")", "long"], [["a", "L" * 40000]])
+        wb = load_workbook(io.BytesIO(data))
+        head = next(wb["Result"].iter_rows(max_row=1))[0]
+        self.assertEqual(head.data_type, "s")
+        for row in wb["Notes"].iter_rows():
+            self.assertTrue(all(c.data_type == "s" for c in row if c.value is not None))
+
+    @override_settings(DOWNLOAD_MAX_MB=1)
+    def test_excel_size_cap_counts_converted_values(self):
+        from . import export
+        rows = [[b"\xff" * 300_000] for _ in range(40)]       # each cell: 600 KB of hex, cut to 32,767 chars
+        with self.assertRaises(export.ExportError):
+            self._write("xlsx", ["blob"], rows)
+
     @override_settings(DOWNLOAD_MAX_MB=0)
     def test_size_limit(self):
         from . import export
@@ -1347,3 +1370,44 @@ class DownloadViewTests(TestCase):
         with self.stream(fail_after=0):
             self.post(self.analyst, "/api/download/", {"sql": "SELECT 1", "fmt": "csv"})
         self.assertEqual(cache.get(f"sd:dl-active:{self.analyst.pk}"), 0)
+
+
+
+class DownloadGateTests(TestCase):
+    """Downloads run without the browser's LIMIT guard, so they must be health-checked without it."""
+
+    def test_download_is_planned_without_the_browser_guard(self):
+        from . import runner
+        self.assertTrue(runner.guarded_sql("SELECT * FROM t").rstrip().endswith("LIMIT 100001"))
+        self.assertEqual(runner.guarded_sql("SELECT * FROM t", guard=False), "SELECT * FROM t")
+        self.assertTrue(runner.guarded_sql("SELECT * FROM t", limit=True, guard=False).endswith("LIMIT 1000"))
+
+    @override_settings(CACHES=LOCMEM)
+    def test_big_table_download_needs_approval_even_if_the_capped_run_is_cheap(self):
+        from django.core.cache import cache
+        cache.clear()
+        from . import analyzer, runner
+        scan = {"operation": "Table scan on big", "access_type": "table", "table_name": "big",
+                "estimated_rows": 100_000_000.0}
+
+        def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
+            if guard:   # the browser run: LIMIT 100001 really stops a plain scan early
+                return {"query_plan": {"operation": "Limit", "access_type": "limit", "limit": 100001,
+                                       "estimated_rows": 100001.0, "inputs": [scan]}}, sql
+            return {"query_plan": scan}, sql
+
+        user = User.objects.create_user("a", password="pw")
+        user.groups.add(Group.objects.get(name="Analysts"))
+        self.client.force_login(user)
+        with patch.object(runner, "explain", side_effect=explain), \
+             patch.object(runner, "schema_version", return_value="v"), \
+             patch.object(runner, "table_facts", return_value=None), \
+             patch.object(runner, "stream") as stream:
+            from .models import is_heavy
+            self.assertFalse(is_heavy(analyzer.analyze("SELECT * FROM big", "db")["level"]))
+            self.assertTrue(is_heavy(analyzer.analyze("SELECT * FROM big", "db", guard=False)["level"]))
+            r = self.client.post("/api/download/", json.dumps({"sql": "SELECT * FROM big", "database": "db",
+                                                               "fmt": "csv"}),
+                                 content_type="application/json", HTTP_HOST="localhost")
+            self.assertEqual(r.status_code, 409)
+            stream.assert_not_called()

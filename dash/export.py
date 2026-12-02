@@ -81,9 +81,14 @@ def _text(v):
 
 
 def _csv_cell(v):
-    if isinstance(v, str) and v.startswith(FORMULA_START) and not PLAIN_NUMBER.fullmatch(v):
-        return "'" + v                       # would otherwise run as a spreadsheet formula
-    return _text(v) if not isinstance(v, str) else v
+    """One CSV/TSV cell. Anything that becomes text (strings, decoded binary, column names) is
+    checked for a leading = + - @ so a spreadsheet can't run it as a formula; numbers aren't."""
+    if v is None or isinstance(v, (int, float, decimal.Decimal, datetime.date, datetime.time, datetime.timedelta)):
+        return _text(v)
+    s = v if isinstance(v, str) else _text(v)
+    if s.startswith(FORMULA_START) and not PLAIN_NUMBER.fullmatch(s):
+        return "'" + s
+    return s
 
 
 def _check_size(fileobj, max_bytes, stream):
@@ -119,7 +124,7 @@ def _write_csv(stream, out, counter, max_bytes, delimiter):
     try:
         text.write("﻿")                 # BOM: Excel then reads UTF-8 correctly
         w = csv.writer(text, delimiter=delimiter, lineterminator="\r\n")
-        w.writerow(next(stream))
+        w.writerow([_csv_cell(c) for c in next(stream)])     # column names are user-controlled too
         for batch in stream:
             w.writerows([[_csv_cell(v) for v in row] for row in batch])
             counter.rows += len(batch)
@@ -183,7 +188,6 @@ def _write_xlsx(stream, out, counter, max_bytes):
     wb = Workbook(write_only=True)
     notes, noted = [], set()
     columns = next(stream)
-    approx = 0
 
     def note(kind, col, text):
         if (kind, col) not in noted:
@@ -195,6 +199,7 @@ def _write_xlsx(stream, out, counter, max_bytes):
         header = []
         for c in columns:
             cell = WriteOnlyCell(ws, value=ILLEGAL_CHARACTERS_RE.sub("", c))
+            cell.data_type = "s"             # a column named "=HYPERLINK(...)" stays text
             cell.font = Font(bold=True)
             header.append(cell)
         ws.append(header)
@@ -237,6 +242,23 @@ def _write_xlsx(stream, out, counter, max_bytes):
             return text_cell(ws, runner._clean(v), col)
         return text_cell(ws, str(v), col)
 
+    try:
+        _fill_xlsx(wb, stream, counter, max_bytes, new_sheet, cell_for, note, notes, ILLEGAL_CHARACTERS_RE,
+                   WriteOnlyCell, out)
+    except BaseException:
+        # Stopped midway: close each sheet and delete openpyxl's temp file, or it stays in /tmp.
+        for sheet in getattr(wb, "_sheets", []):
+            try:
+                sheet.close()
+                sheet._writer.cleanup()
+            except Exception:
+                pass
+        raise
+
+
+def _fill_xlsx(wb, stream, counter, max_bytes, new_sheet, cell_for, note, notes, ILLEGAL_CHARACTERS_RE,
+               WriteOnlyCell, out):
+    approx = 0
     sheet_no, ws, in_sheet = 1, new_sheet(1), 0
     for batch in stream:
         for row in batch:
@@ -244,9 +266,11 @@ def _write_xlsx(stream, out, counter, max_bytes):
                 sheet_no += 1
                 ws, in_sheet = new_sheet(sheet_no), 0
                 note("sheets", None, f"More than {XLSX_MAX_ROWS:,} rows: the result continues on the next sheet(s).")
-            ws.append([cell_for(ws, v, i) for i, v in enumerate(row)])
+            cells = [cell_for(ws, v, i) for i, v in enumerate(row)]
+            ws.append(cells)
             in_sheet += 1
-            approx += sum(len(v) if isinstance(v, str) else 8 for v in row)
+            # size of what was actually written (decoded binary, long decimals, text), not a guess
+            approx += sum(len(c.value) if hasattr(c, "value") and isinstance(c.value, str) else 16 for c in cells)
         counter.rows += len(batch)
         if approx > max_bytes:
             stream.close()
@@ -254,7 +278,12 @@ def _write_xlsx(stream, out, counter, max_bytes):
                               "Filter or aggregate the query, then download again.")
     if notes:
         ns = wb.create_sheet("Notes")
-        ns.append(["Column", "What changed in this Excel file"])
-        for col, text in notes:
-            ns.append([col, text])
+
+        def text(value):
+            cell = WriteOnlyCell(ns, value=ILLEGAL_CHARACTERS_RE.sub("", str(value)))
+            cell.data_type = "s"             # column names repeated here are user-controlled
+            return cell
+        ns.append([text("Column"), text("What changed in this Excel file")])
+        for col, note_text in notes:
+            ns.append([text(col), text(note_text)])
     wb.save(out)

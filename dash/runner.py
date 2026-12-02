@@ -286,12 +286,15 @@ def has_own_limit(sql):
     return with_row_limit(sql, 1) == sql
 
 
-def guarded_sql(sql, limit=False):
+def guarded_sql(sql, limit=False, guard=True):
     """The SQL actually sent to MySQL. limit=True: the user's 'Limit N' tick box. Otherwise a
     guard 'LIMIT cap+1' so MySQL stops right after the browser cap (we then report 'too large',
     never a silently cut table)."""
     sql = check_sql(sql)
-    return with_row_limit(sql, settings.LIMIT_ROWS if limit else settings.MAX_RESULT_ROWS + 1)
+    if limit:
+        return with_row_limit(sql, settings.LIMIT_ROWS)
+    # guard=False: downloads run WITHOUT the browser cap, so they must be planned without it too.
+    return with_row_limit(sql, settings.MAX_RESULT_ROWS + 1) if guard else sql
 
 
 def _open(database, timeout_ms):
@@ -408,12 +411,12 @@ def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000, clean=T
             _abort(conn, cur)     # error, timeout or the client went away: stop MySQL too
 
 
-def explain(sql, database=None, timeout_ms=5000, limit=False):
+def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
     """EXPLAIN FORMAT=JSON for a SELECT/WITH (planned, not executed). Returns (plan, sql_checked)
     or (None, sql_checked) for statements that can't be explained."""
     import json
 
-    checked = guarded_sql(sql, limit)          # plan exactly what run() will send
+    checked = guarded_sql(sql, limit, guard)   # plan exactly what will be sent (run or download)
     first = re.match(r"\s*([A-Za-z]+)", _mask(checked))
     if not first or first.group(1).upper() not in ("SELECT", "WITH"):
         return None, checked
