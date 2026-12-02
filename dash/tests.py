@@ -107,9 +107,17 @@ class CheckSqlTests(TestCase):
             with self.assertRaises(QueryError, msg=repr(sql)):
                 check_sql(sql)
 
-    def test_forbidden_words_inside_strings_are_fine(self):
-        check_sql("SELECT * FROM t WHERE note = 'into outfile' OR note LIKE '%load_file(%'")
-        check_sql("SELECT 'mysql.user' AS label")
+    def test_parser_differences_fail_closed(self):
+        for sql in ["SELECT 1 --a INTO OUTFILE '/tmp/x'",       # MySQL: code; sqlparse: comment
+                    "SELECT 1--1",                               # ambiguous dashes refused outright
+                    "SELECT * FROM t WHERE note = 'x' INTO OUTFILE '/tmp/x'"]:
+            with self.assertRaises(QueryError, msg=repr(sql)):
+                check_sql(sql)
+
+    def test_normal_comments_still_work(self):
+        check_sql("SELECT 1 -- a normal comment\nFROM dual")
+        check_sql("SELECT 1 /* block comment */ FROM dual")
+        check_sql("SELECT 1 # hash comment\nFROM dual")
 
     def test_information_schema_still_allowed(self):
         check_sql("SELECT table_name FROM information_schema.tables")

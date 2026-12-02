@@ -17,6 +17,7 @@ ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
 # Patterns are matched on the *token stream* (comments removed, string contents blanked),
 # so "INTO/**/OUTFILE" or "INTO -- x\nOUTFILE" can't slip past them.
 EXECUTABLE_COMMENT = re.compile(r"/\*!")  # MySQL runs /*! ... */ as code; checked on raw text
+DASH_NO_SPACE = re.compile(r"--(?![ \t\r\n]|$)")  # MySQL only treats "-- " as a comment
 FORBIDDEN = [
     (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
     (re.compile(r"\bload_file\s*\(", re.I), "Reading server files is not allowed."),
@@ -40,9 +41,13 @@ def check_sql(sql):
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
     if EXECUTABLE_COMMENT.search(sql):
         raise QueryError("MySQL executable comments (/*! ... */) are not allowed.")
+    if DASH_NO_SPACE.search(sql):
+        # sqlparse reads "--x" as a comment, MySQL reads it as code: refuse the ambiguity.
+        raise QueryError("Write comments as '-- ' (two dashes and a space).")
+    # Fail closed: block if EITHER the raw text or the comment-free token stream matches.
     normalized = _normalized(statements[0])
     for pattern, message in FORBIDDEN:
-        if pattern.search(normalized):
+        if pattern.search(sql) or pattern.search(normalized):
             raise QueryError(message)
     return statements[0].value.strip().rstrip(";")
 
