@@ -28,7 +28,7 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 ## Large databases
 - Queries without a `LIMIT` get one added automatically, so MySQL stops after `MAX_ROWS`.
 - Schemas are cached. A cheap check (every `SCHEMA_CHECK_SECONDS`, default 30) spots new, dropped or
-  renamed tables and columns and reloads automatically; **reload schema** in the sidebar forces it now.
+  renamed tables and columns and reloads automatically; **↻** next to the database dropdown forces it now.
 - The sidebar lists up to 200 tables at a time (filter to find more).
 - Dashboard results are cached for `RESULT_CACHE_SECONDS`; use **↻** on a card to refresh it.
 
@@ -39,6 +39,12 @@ Real environment variables override `.env`. Without `MYSQL_DB`, pick a database 
 
 ## Tests
 `.venv/bin/python manage.py test`
+
+`test-queries.sql` has sample queries for `counselqueue`, from fast to "will choke", with the expected
+health check result for each.
+
+## Theme
+**🌓 Auto / ☀️ Light / 🌙 Dark** in the nav. Auto follows the OS; the choice is remembered per browser.
 
 ## Roles and approvals
 Add users in **Admin → Users** and put them in one group:

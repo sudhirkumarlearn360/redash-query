@@ -16,6 +16,11 @@
 @media(max-width:800px){.layout{grid-template-columns:1fr}}
 .side{position:sticky;top:12px;max-height:calc(100vh - 90px);display:flex;flex-direction:column;gap:8px}
 .tables{overflow:auto;flex:1;font-size:13px}
+.dbrow{display:flex;gap:6px;align-items:stretch}.dbrow select{flex:1;min-width:0}
+.iconbtn{padding:0 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font-size:16px;line-height:1}
+.iconbtn:hover{border-color:var(--accent);color:var(--accent)}.iconbtn:disabled{opacity:.6;cursor:wait}
+.iconbtn.busy span{display:inline-block;animation:sd-spin .8s linear infinite}
+@keyframes sd-spin{to{transform:rotate(360deg)}}
 .tbl{display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:5px;cursor:pointer}
 .tbl:hover{background:var(--bg)}
 .tbl .caret{width:14px;color:var(--muted);flex:none}
@@ -26,30 +31,49 @@
 .CodeMirror{height:260px;border:1px solid var(--border);border-radius:6px;font-size:13px;background:var(--bg);color:var(--text)}
 .CodeMirror-gutters{background:var(--card);border-color:var(--border)}
 .CodeMirror-cursor{border-color:var(--text)}
+/* SQL syntax colours for both themes (values in base.html) */
+.cm-s-default .cm-keyword{color:var(--cm-kw);font-weight:600}
+.cm-s-default .cm-string,.cm-s-default .cm-string-2{color:var(--cm-str)}
+.cm-s-default .cm-number,.cm-s-default .cm-atom{color:var(--cm-num)}
+.cm-s-default .cm-comment{color:var(--cm-com);font-style:italic}
+.cm-s-default .cm-variable,.cm-s-default .cm-def,.cm-s-default .cm-property{color:var(--cm-var)}
+.cm-s-default .cm-variable-2,.cm-s-default .cm-qualifier,.cm-s-default .cm-variable-3{color:var(--cm-var2)}
+.cm-s-default .cm-builtin,.cm-s-default .cm-type,.cm-s-default .cm-meta{color:var(--cm-builtin)}
+.cm-s-default .cm-operator,.cm-s-default .cm-bracket,.cm-s-default .cm-punctuation{color:var(--cm-op)}
+.cm-s-default .cm-error{color:var(--bad)}
+.CodeMirror-linenumber{color:var(--muted)}
+.CodeMirror div.CodeMirror-selected,.CodeMirror-focused div.CodeMirror-selected{background:var(--cm-sel)}
+.CodeMirror-line::selection,.CodeMirror-line>span::selection,.CodeMirror-line>span>span::selection{background:var(--cm-sel)}
+.CodeMirror-matchingbracket{color:var(--good)!important;font-weight:700}
+.CodeMirror-nonmatchingbracket{color:var(--bad)!important}
+.CodeMirror-hints{background:var(--card);border:1px solid var(--border);box-shadow:0 6px 18px rgba(0,0,0,.25);color:var(--text)}
+.CodeMirror-hint{color:var(--text)}
+li.CodeMirror-hint-active,li.CodeMirror-hint-active.hint-col,li.CodeMirror-hint-active.hint-tbl,
+li.CodeMirror-hint-active.hint-kw,li.CodeMirror-hint-active.hint-fn{background:var(--accent);color:var(--card)}
 .health{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);border-left-width:4px;font-size:13px}
 .health .lvl{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:12px;margin-right:4px;background:var(--bg)}
-.health.lvl-fast{border-left-color:#1f7a45}.health.lvl-fast .lvl{background:#d9f0e1;color:#1f7a45}
-.health.lvl-moderate{border-left-color:#2f6fde}.health.lvl-moderate .lvl{background:#e4edfc;color:#2f6fde}
-.health.lvl-slow{border-left-color:#9a5200}.health.lvl-slow .lvl{background:#fcebc9;color:#9a5200}
-.health.lvl-choke{border-left-color:#b42318}.health.lvl-choke .lvl{background:#fadfdb;color:#b42318}
+.health.lvl-fast{border-left-color:var(--good)}.health.lvl-fast .lvl{background:var(--good-bg);color:var(--good)}
+.health.lvl-moderate{border-left-color:var(--info)}.health.lvl-moderate .lvl{background:var(--info-bg);color:var(--info)}
+.health.lvl-slow{border-left-color:var(--warn)}.health.lvl-slow .lvl{background:var(--warn-bg);color:var(--warn)}
+.health.lvl-choke{border-left-color:var(--bad)}.health.lvl-choke .lvl{background:var(--bad-bg);color:var(--bad)}
 .findings{margin:8px 0 0;padding-left:18px}.findings li{margin-bottom:6px}
-.findings .sev-danger b{color:#b42318}.findings .sev-warn b{color:#9a5200}
+.findings .sev-danger b{color:var(--bad)}.findings .sev-warn b{color:var(--warn)}
 .findings .tip{color:var(--muted);font-size:12.5px;margin-top:2px}
-.ai{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);border-left:4px solid #8a5cd6;font-size:13px}
+.ai{margin-top:10px;padding:10px 12px;border-radius:8px;border:1px solid var(--border);border-left:4px solid var(--ai);font-size:13px}
 .ai p{margin:6px 0}.ai-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .lvlpill{display:inline-block;padding:1px 9px;border-radius:999px;font-weight:700;font-size:12px}
-.lvlpill.lvl-fast{background:#d9f0e1;color:#1f7a45}.lvlpill.lvl-moderate{background:#e4edfc;color:#2f6fde}
-.lvlpill.lvl-slow{background:#fcebc9;color:#9a5200}.lvlpill.lvl-choke{background:#fadfdb;color:#b42318}
+.lvlpill.lvl-fast{background:var(--good-bg);color:var(--good)}.lvlpill.lvl-moderate{background:var(--info-bg);color:var(--info)}
+.lvlpill.lvl-slow{background:var(--warn-bg);color:var(--warn)}.lvlpill.lvl-choke{background:var(--bad-bg);color:var(--bad)}
 .sugg{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
 .sugg pre{background:var(--bg);padding:8px;border-radius:6px;white-space:pre-wrap;font-size:12.5px;margin:6px 0}
 .ix{margin-top:6px}.ix code{font-size:12px}
 .confirm{margin-top:10px;padding-top:10px;border-top:1px dashed var(--border);display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 button.secondary{background:transparent;color:var(--accent);border:1px solid var(--border)}
-.cm-run-flash{background:rgba(47,111,222,.22);border-radius:2px}
-.CodeMirror-hint.hint-col{color:#1f7a45;font-weight:600}
-.CodeMirror-hint.hint-tbl{color:#2f6fde;font-weight:600}
-.CodeMirror-hint.hint-kw{color:#6b6b66}
-.CodeMirror-hint.hint-fn{color:#8a5cd6}
+.cm-run-flash{background:var(--cm-flash);border-radius:2px}
+.CodeMirror-hint.hint-col{color:var(--good);font-weight:600}
+.CodeMirror-hint.hint-tbl{color:var(--info);font-weight:600}
+.CodeMirror-hint.hint-kw{color:var(--muted)}
+.CodeMirror-hint.hint-fn{color:var(--ai)}
 .CodeMirror-hints{font-size:12.5px;max-height:16em}
 .hint{font-size:11.5px;color:var(--muted);margin-top:4px}
 kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11px}
@@ -60,7 +84,10 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 <div class="layout">
   <aside class="card side">
     <label>Database</label>
-    <select id="db"><option value="">— choose —</option></select>
+    <div class="dbrow">
+      <select id="db"><option value="">— choose —</option></select>
+      <button type="button" id="refreshDb" class="iconbtn" title="Refresh databases, tables and columns" aria-label="Refresh schema"><span>↻</span></button>
+    </div>
     <input id="filter" placeholder="Filter tables…">
     <div class="tables" id="tables"><span class="muted">Pick a database.</span></div>
     <div class="hint">Click a table to see columns. Click a name to insert it. <b>preview</b> runs <code>SELECT * … LIMIT 50</code>.</div>
@@ -246,11 +273,10 @@ function drawTables() {
     `<div class="tbl" data-t="${esc(t)}"><span class="caret">▸</span><span class="nm" title="Insert table name">${esc(t)}</span><span class="pv">preview</span></div>`
   ).join("") + (names.length > MAX_LIST
     ? `<div class="muted" style="padding:6px 4px">Showing ${MAX_LIST} of ${names.length} tables. Type to filter.</div>` : "")
-    + `<div class="muted" style="padding:6px 4px">${all.length} tables · <a href="#" id="reloadSchema">reload schema</a></div>`;
+    + `<div class="muted" style="padding:6px 4px">${all.length} tables</div>`;
 }
 
 tablesEl.addEventListener("click", e => {
-  if (e.target.id === "reloadSchema") { e.preventDefault(); return loadSchema(dbSel.value, true); }
   const col = e.target.closest("[data-c]");
   if (col) return insert(col.dataset.c);
   const row = e.target.closest(".tbl"); if (!row) return;
@@ -271,19 +297,36 @@ function loadSchema(db, refresh) {
   schema = {}; setHints();
   if (!db) return drawTables();
   tablesEl.innerHTML = '<span class="muted">Loading…</span>';
-  fetch(`/api/schema/${encodeURIComponent(db)}/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(d => {
+  return fetch(`/api/schema/${encodeURIComponent(db)}/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(d => {
     schema = d.error ? {} : d; setHints(); drawTables();
     if (d.error) tablesEl.innerHTML = `<div class="err">${esc(d.error)}</div>`;
-  });
+  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load tables. Check the connection and press ↻.</div>'; });
 }
 
 dbSel.addEventListener("change", () => loadSchema(dbSel.value));
 
-fetch("/api/databases/").then(r => r.json()).then(list => {
-  if (list.error) { tablesEl.innerHTML = `<div class="err">${esc(list.error)}</div>`; return; }
-  dbSel.insertAdjacentHTML("beforeend", list.map(d => `<option>${esc(d)}</option>`).join(""));
-  const initial = dbField.value || localStorage.getItem("sd-db") || "";
-  if (list.includes(initial)) { dbSel.value = initial; loadSchema(initial); }
+// Database list. refresh=true re-reads it from MySQL (new/dropped databases) and keeps the selection.
+function loadDbs(refresh) {
+  return fetch(`/api/databases/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(list => {
+    if (list.error) { tablesEl.innerHTML = `<div class="err">${esc(list.error)}</div>`; return null; }
+    const keep = dbSel.value || dbField.value || (() => { try { return localStorage.getItem("sd-db"); } catch (e) { return ""; } })() || "";
+    dbSel.innerHTML = '<option value="">— choose —</option>' + list.map(d => `<option>${esc(d)}</option>`).join("");
+    dbSel.value = list.includes(keep) ? keep : "";
+    return dbSel.value;
+  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load databases. Press ↻ to retry.</div>'; return null; });
+}
+loadDbs(false).then(db => { if (db) loadSchema(db); });
+
+// ↻ next to the dropdown: re-cache the database list and the current database's tables/columns.
+$("refreshDb").addEventListener("click", async () => {
+  const btn = $("refreshDb");
+  if (btn.disabled) return;
+  btn.disabled = true; btn.classList.add("busy");
+  try {
+    const before = dbSel.value, db = await loadDbs(true);
+    if (db !== null) await loadSchema(dbSel.value, true);
+    if (before && !dbSel.value) tablesEl.innerHTML = `<div class="err">Database ${esc(before)} no longer exists.</div>`;
+  } finally { btn.disabled = false; btn.classList.remove("busy"); }
 });
 dbSel.addEventListener("change", () => { try { localStorage.setItem("sd-db", dbSel.value); } catch (e) {} });
 

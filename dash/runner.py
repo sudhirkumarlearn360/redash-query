@@ -189,6 +189,8 @@ def schema(database, refresh=False):
     for table, column in rows:
         out.setdefault(table, []).append(column)
     cache.set(key, {"ver": ver, "tables": out}, settings.SCHEMA_CACHE_SECONDS)
+    if refresh:   # a manual refresh also drops per-table caches (row counts, indexes, column types)
+        cache.delete_many([f"sd:{kind}:{database}:{t}" for t in out for kind in ("facts", "cols")])
     return out
 
 

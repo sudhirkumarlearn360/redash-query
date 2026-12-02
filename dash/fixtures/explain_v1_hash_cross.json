@@ -1,0 +1,51 @@
+{
+  "query_block": {
+    "select_id": 1,
+    "cost_info": {
+      "query_cost": "382547144.72"
+    },
+    "nested_loop": [
+      {
+        "table": {
+          "table_name": "a",
+          "access_type": "ALL",
+          "rows_examined_per_scan": 195583,
+          "rows_produced_per_join": 19558,
+          "filtered": "10.00",
+          "cost_info": {
+            "read_cost": "17834.72",
+            "eval_cost": "1955.83",
+            "prefix_cost": "19790.55",
+            "data_read_per_join": "19M"
+          },
+          "used_columns": [
+            "dummy_status"
+          ],
+          "attached_condition": "(`counselqueue`.`a`.`dummy_status` = 1)"
+        }
+      },
+      {
+        "table": {
+          "table_name": "b",
+          "access_type": "index",
+          "key": "uk_dummy_token",
+          "used_key_parts": [
+            "dummy_token"
+          ],
+          "key_length": "1022",
+          "rows_examined_per_scan": 195583,
+          "rows_produced_per_join": 3825271045,
+          "filtered": "100.00",
+          "using_index": true,
+          "using_join_buffer": "hash join",
+          "cost_info": {
+            "read_cost": "249.58",
+            "eval_cost": "382527104.59",
+            "prefix_cost": "382547144.72",
+            "data_read_per_join": "3T"
+          }
+        }
+      }
+    ]
+  }
+}

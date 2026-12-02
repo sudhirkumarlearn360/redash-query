@@ -1,0 +1,65 @@
+{
+  "query": "/* select#1 */ select count(0) AS `COUNT(*)` from `counselqueue`.`dummy_100k` `a` join `counselqueue`.`dummy_100k` `b` where (`a`.`dummy_status` = 1)",
+  "query_plan": {
+    "inputs": [
+      {
+        "inputs": [
+          {
+            "alias": "b",
+            "covering": true,
+            "operation": "Covering index scan on b using uk_dummy_token",
+            "index_name": "uk_dummy_token",
+            "table_name": "dummy_100k",
+            "access_type": "index",
+            "schema_name": "counselqueue",
+            "estimated_rows": 195583.0,
+            "index_access_type": "index_scan",
+            "estimated_total_cost": 1.0127607023026148
+          },
+          {
+            "inputs": [
+              {
+                "alias": "a",
+                "operation": "Table scan on a",
+                "table_name": "dummy_100k",
+                "access_type": "table",
+                "schema_name": "counselqueue",
+                "used_columns": [
+                  "dummy_status"
+                ],
+                "estimated_rows": 195583.0,
+                "estimated_total_cost": 19790.55
+              }
+            ],
+            "heading": "Hash",
+            "condition": "(a.dummy_status = 1)",
+            "operation": "Filter: (a.dummy_status = 1)",
+            "access_type": "filter",
+            "estimated_rows": 19558.30029144138,
+            "filter_columns": [
+              "a.dummy_status"
+            ],
+            "estimated_total_cost": 19790.55
+          }
+        ],
+        "join_type": "inner join",
+        "operation": "Inner hash join (no condition)",
+        "access_type": "join",
+        "join_columns": [],
+        "estimated_rows": 3825271045.9009795,
+        "hash_condition": [],
+        "join_algorithm": "hash",
+        "estimated_total_cost": 382547144.71803695
+      }
+    ],
+    "functions": [
+      "count(0)"
+    ],
+    "operation": "Aggregate: count(0)",
+    "access_type": "aggregate",
+    "estimated_rows": 1.0,
+    "estimated_total_cost": 1263946003.2205667
+  },
+  "query_type": "select",
+  "json_schema_version": "2.0"
+}

@@ -21,6 +21,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
+ANALYZER_VERSION = 2   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -44,7 +45,10 @@ def _walk_v2(node, nodes, parent=None):
     entry = {"op": node.get("operation", ""), "access": access, "rows": rows,
              "table": node.get("table_name"), "schema": node.get("schema_name"),
              "alias": node.get("alias"), "index": node.get("index_name"),
-             "filter_cols": [], "inner_of_loop": False, "blocking": access in BLOCKING}
+             "filter_cols": [], "inner_of_loop": False, "blocking": access in BLOCKING,
+             # hash join with no equality between the two sides = every row paired with every row
+             "no_condition": node.get("join_algorithm") == "hash" and len(children) == 2
+                             and not node.get("hash_condition")}
     if parent is not None and parent.get("access_type") == "filter":
         entry["filter_cols"] = parent.get("filter_columns", [])
     nodes.append(entry)
@@ -60,6 +64,8 @@ def _walk_v2(node, nodes, parent=None):
     if node.get("join_algorithm") == "nested_loop" and len(results) == 2:
         (e_o, p_o), (e_i, _) = results
         examined = e_o + max(p_o, 1) * e_i            # inner side runs once per outer row
+    elif node.get("join_algorithm") == "hash":
+        examined = sum(e for e, _ in results) + rows  # build + probe + every combination it emits
     else:
         examined = sum(e for e, _ in results)
     produced = rows or results[-1][1]
@@ -180,7 +186,7 @@ def _text_findings(sql, masked):
 def analyze(sql, database=None):
     """Health check for one statement. Cached per SQL+database fingerprint."""
     fp = fingerprint(database, sql)
-    key = f"sd:analysis:{fp}"
+    key = f"sd:analysis:v{ANALYZER_VERSION}:{fp}"
     result = cache.get(key)
     if result is None:
         result = _analyze(sql, database)
@@ -229,6 +235,14 @@ def _analyze(sql, database):
             else:
                 findings.append({"severity": sev, "title": f"Full table scan on {table}",
                                  "detail": f"MySQL will read all ~{int(rows):,} rows of {table}.", "tip": tip})
+    for n in parsed["nodes"]:
+        if n.get("no_condition") and n["rows"] >= settings.HEALTH_WARN_ROWS:
+            findings.append({"severity": "danger", "title": "Join without an equality condition",
+                             "detail": f"Every row of one table is paired with every row of the other "
+                                       f"(~{int(n['rows']):,} combinations) before any filter is applied.",
+                             "tip": "Join on matching columns (ON a.col = b.col). Ranges, <> or a missing ON "
+                                    "make MySQL compare every pair."})
+            break
     if (parsed["sort"] or parsed["temp"]) and parsed["examined"] >= BIG_SORT:
         findings.append({"severity": "warn", "title": "Large sort / temporary table",
                          "detail": "Sorting or grouping many rows needs a temporary table and extra memory.",

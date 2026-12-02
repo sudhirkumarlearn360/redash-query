@@ -3,15 +3,20 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}Simple Dash{% endblock %}</title>
+<script>/* apply the saved theme before first paint (no flash) */try{const t=localStorage.getItem("sd-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js" integrity="sha384-bs/nf9FbdNouRbMiFcrcZfLXYPKiPaGVGplVbv7dLGECccEXDW+S3zjqSKR5ZEaD" crossorigin="anonymous"></script>
 {% block head %}{% endblock %}
 <style>
-:root{--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--muted:#6b6b66;--border:#e2e1dc;--accent:#2f6fde;--bad:#b42318}
-@media (prefers-color-scheme:dark){:root{--bg:#141413;--card:#1e1e1c;--text:#ececea;--muted:#a3a39d;--border:#33332f;--accent:#7aa7ff;--bad:#ff8f80}}
+/* Theme: Auto follows the OS; the nav toggle pins Light or Dark (html[data-theme]). */
+:root{--bg:#f6f6f4;--card:#fff;--text:#1d1d1b;--muted:#6b6b66;--border:#e2e1dc;--accent:#2f6fde;--bad:#b42318;--good:#1f7a45;--warn:#9a5200;--info:#2f6fde;--ai:#8a5cd6;--good-bg:#d9f0e1;--warn-bg:#fcebc9;--bad-bg:#fadfdb;--info-bg:#e4edfc;--cm-kw:#7a2fa8;--cm-str:#a31515;--cm-num:#0b7a50;--cm-com:#696963;--cm-var:#1d1d1b;--cm-var2:#0b5fa5;--cm-builtin:#0b7285;--cm-op:#5b5b56;--cm-sel:#b6cff7;--cm-flash:rgba(47,111,222,.22);color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#141413;--card:#1e1e1c;--text:#ececea;--muted:#a3a39d;--border:#33332f;--accent:#7aa7ff;--bad:#ff8f80;--good:#6fd394;--warn:#f2b65e;--info:#7aa7ff;--ai:#b79cff;--good-bg:#173524;--warn-bg:#3b2c12;--bad-bg:#3f1c18;--info-bg:#18273f;--cm-kw:#d19bf5;--cm-str:#f4a87c;--cm-num:#a6dba0;--cm-com:#8b9099;--cm-var:#ececea;--cm-var2:#7cc4ff;--cm-builtin:#5fd1c0;--cm-op:#c9c9c3;--cm-sel:#2d4d7c;--cm-flash:rgba(122,167,255,.28);color-scheme:dark}}
+:root[data-theme=dark]{--bg:#141413;--card:#1e1e1c;--text:#ececea;--muted:#a3a39d;--border:#33332f;--accent:#7aa7ff;--bad:#ff8f80;--good:#6fd394;--warn:#f2b65e;--info:#7aa7ff;--ai:#b79cff;--good-bg:#173524;--warn-bg:#3b2c12;--bad-bg:#3f1c18;--info-bg:#18273f;--cm-kw:#d19bf5;--cm-str:#f4a87c;--cm-num:#a6dba0;--cm-com:#8b9099;--cm-var:#ececea;--cm-var2:#7cc4ff;--cm-builtin:#5fd1c0;--cm-op:#c9c9c3;--cm-sel:#2d4d7c;--cm-flash:rgba(122,167,255,.28);color-scheme:dark}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif}
 nav{display:flex;gap:16px;align-items:center;padding:12px 20px;border-bottom:1px solid var(--border);background:var(--card)}
 nav b{margin-right:auto}a{color:var(--accent);text-decoration:none}
 main{padding:20px;max-width:1400px;margin:auto}
+#themeBtn{background:transparent;color:var(--text);border:1px solid var(--border);padding:4px 10px;font-size:13px}
+#themeBtn:hover{border-color:var(--accent)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(420px,1fr));gap:16px}
 @media(max-width:480px){.grid{grid-template-columns:1fr}}
 .card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;min-width:0}
@@ -23,25 +28,25 @@ th{position:sticky;top:0;background:var(--card)}
 .err{color:var(--bad);white-space:pre-wrap}.muted{color:var(--muted);font-size:12px}
 textarea,input,select{width:100%;padding:8px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font:inherit}
 textarea{font-family:ui-monospace,Menlo,monospace;font-size:13px}
-button{padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}
+button{padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:var(--card);font:inherit;cursor:pointer}
 button.ghost{background:transparent;color:var(--bad);border:1px solid var(--border)}
 .row{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}@media(max-width:700px){.row{grid-template-columns:1fr 1fr}}
 label{font-size:12px;color:var(--muted)}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
 .tabs a{padding:5px 12px;border:1px solid var(--border);border-radius:999px;color:var(--text);font-size:13px}
-.tabs a.on{background:var(--accent);border-color:var(--accent);color:#fff}
+.tabs a.on{background:var(--accent);border-color:var(--accent);color:var(--card)}
 .tabs form{margin-left:auto;display:flex;gap:6px}.tabs input{width:220px}
 .list td{white-space:normal;vertical-align:top}.list td.nw{white-space:nowrap}
 .sql{font-family:ui-monospace,Menlo,monospace;font-size:12px;max-width:560px;max-height:3.6em;overflow:hidden;cursor:pointer}
 .sql.open{max-height:none;white-space:pre-wrap}
-.ok{color:#1f7a45;font-weight:600}.bad{color:var(--bad);font-weight:600}
+.ok{color:var(--good);font-weight:600}.bad{color:var(--bad);font-weight:600}
 .pager{display:flex;gap:12px;margin-top:12px;align-items:center}
-.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:999px;background:var(--bad);color:#fff;font-size:11px;text-align:center}
+.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:999px;background:var(--bad);color:var(--card);font-size:11px;text-align:center}
 .flash{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:var(--card);border:1px solid var(--border)}
-.flash.error{border-color:var(--bad);color:var(--bad)}.flash.success{border-color:#1f7a45}
+.flash.error{border-color:var(--bad);color:var(--bad)}.flash.success{border-color:var(--good)}
 .st{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:650;white-space:nowrap}
-.st-approved{background:#d9f0e1;color:#1f7a45}.st-pending{background:#fcebc9;color:#9a5200}
-.st-rejected{background:#fadfdb;color:#b42318}.st-draft{background:var(--bg);color:var(--muted);border:1px solid var(--border)}.errorlist{color:var(--bad);margin:4px 0;padding-left:16px}
+.st-approved{background:var(--good-bg);color:var(--good)}.st-pending{background:var(--warn-bg);color:var(--warn)}
+.st-rejected{background:var(--bad-bg);color:var(--bad)}.st-draft{background:var(--bg);color:var(--muted);border:1px solid var(--border)}.errorlist{color:var(--bad);margin:4px 0;padding-left:16px}
 </style>
 </head>
 <body>
@@ -49,6 +54,7 @@ label{font-size:12px;color:var(--muted)}
   {% if perms.dash.approve_query %}<a href="{% url 'approvals' %}">Approvals{% if pending_approvals %} <span class="badge">{{ pending_approvals }}</span>{% endif %}</a>{% endif %}
   {% if perms.dash.run_adhoc %}<a href="{% url 'new' %}">+ New query</a>{% endif %}
   {% if request.user.is_staff %}<a href="/admin/">Admin</a>{% endif %}
+  <button type="button" id="themeBtn" title="Theme: Auto / Light / Dark"></button>
   {% if request.user.is_authenticated %}<span class="muted">{{ request.user.username }}</span>
   <form method="post" action="{% url 'logout' %}" style="margin:0">{% csrf_token %}<button class="ghost" style="padding:4px 10px">Log out</button></form>{% endif %}</nav>
 <main>
@@ -56,6 +62,33 @@ label{font-size:12px;color:var(--muted)}
 {% block content %}{% endblock %}</main>
 <script>
 const CSRF = "{{ csrf_token }}";
+// ---- theme: Auto (OS) -> Light -> Dark
+const THEMES = {auto: "🌓 Auto", light: "☀️ Light", dark: "🌙 Dark"};
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function chartColors() {
+  if (!window.Chart) return;
+  Chart.defaults.color = cssVar("--muted");
+  Chart.defaults.borderColor = cssVar("--border");
+  Object.values(Chart.instances).forEach(c => c.update("none"));
+}
+function setTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else { delete document.documentElement.dataset.theme; t = "auto"; }
+  try { localStorage.setItem("sd-theme", t); } catch (e) {}
+  const b = document.getElementById("themeBtn"); if (b) b.textContent = THEMES[t];
+  chartColors();
+}
+(() => {
+  let t = "auto"; try { t = localStorage.getItem("sd-theme") || "auto"; } catch (e) {}
+  const b = document.getElementById("themeBtn");
+  b.textContent = THEMES[t] || THEMES.auto;
+  b.addEventListener("click", () => {
+    const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
+    setTheme(order[(order.indexOf(cur) + 1) % 3]);
+  });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", chartColors);   // OS switch in Auto
+  chartColors();
+})();
 function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
 function render(el, data, chart, x, y){
   el.innerHTML = "";

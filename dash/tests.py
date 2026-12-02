@@ -401,6 +401,18 @@ class AnalyzerTests(TestCase):
         self.assertEqual(r["level"], "fast")
         self.assertFalse([f for f in r["findings"] if f["title"].startswith("Full table scan")])
 
+    def test_hash_join_without_condition_is_choke(self):
+        """MySQL 8.0.18+ runs cross joins / non-equi joins as a hash join: cost is the product."""
+        from .analyzer import parse_plan
+        for v in (1, 2):
+            self.assertGreater(parse_plan(_fixture(f"explain_v{v}_hash_cross"))["examined"], 1_000_000_000, f"v{v}")
+        r = self._analyze_with(_fixture("explain_v2_hash_cross"), rows=195_583,
+                               sql="SELECT COUNT(*) FROM dummy_100k a, dummy_100k b WHERE a.dummy_status = 1")
+        self.assertEqual(r["level"], "choke")
+        self.assertEqual(r["findings"][0]["title"], "Join without an equality condition")
+        small = self._analyze_with(_fixture("explain_v2_join_lookup"), rows=17)
+        self.assertFalse([f for f in small["findings"] if "equality" in f["title"]])
+
     def test_cross_join_is_choke(self):
         r = self._analyze_with(_fixture("explain_v2_cross_big"), rows=17, sql="SELECT COUNT(*) FROM a, b")
         self.assertEqual(r["level"], "choke")

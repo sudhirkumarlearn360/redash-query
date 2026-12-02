@@ -57,7 +57,7 @@ def _scope(request, qs, user_field):
 def databases(request):
     if not _is_analyst(request.user):
         return JsonResponse({"error": "You need Analyst rights."}, status=403)
-    return _result(runner.list_databases)
+    return _result(runner.list_databases, request.GET.get("refresh") == "1")
 
 
 @login_required
