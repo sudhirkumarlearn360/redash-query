@@ -1,0 +1,16 @@
+{% extends "dash/base.html" %}
+{% block title %}One-time sign-in{% endblock %}
+{% block content %}
+<div class="card" style="max-width:420px;margin:48px auto;text-align:center;padding:24px">
+  {% if link %}
+    <h3 style="justify-content:center"><span>One-time sign-in</span></h3>
+    <p>Sign in as <b>{{ link.user|who }}</b> ({{ link.user.email|default:link.user.username }})?</p>
+    <p class="muted">This link works once and expires {{ link.expires_at|timeuntil }} from now.</p>
+    <form method="post">{% csrf_token %}<button type="submit" id="useLink" style="width:100%">Sign in</button></form>
+  {% else %}
+    <h3 style="justify-content:center"><span>Link not valid</span></h3>
+    <p id="linkInvalid">This sign-in link is invalid, already used, or expired.</p>
+    <p><a href="{% url 'login' %}">Go to sign-in</a></p>
+  {% endif %}
+</div>
+{% endblock %}

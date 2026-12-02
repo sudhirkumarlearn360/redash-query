@@ -28,7 +28,7 @@
     <div class="muted">
       {% if b.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft">Draft</span>{% endif %}
       · {{ b.n_widgets }} widget{{ b.n_widgets|pluralize }}
-      · {% if b.owner == request.user %}<b>me</b>{% else %}{{ b.owner.username|default:"—" }}{% endif %}
+      · {% if b.owner == request.user %}<b>me</b>{% else %}{{ b.owner|who }}{% endif %}
       · <span title="{{ b.updated }}">{{ b.updated|timesince }} ago</span>
     </div>
   </a>

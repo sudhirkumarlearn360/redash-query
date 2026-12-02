@@ -37,7 +37,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       {% if board.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft" title="Only you can see this dashboard">Draft · only you</span>{% endif %}
     </h2>
     {% if board.description %}<div class="desc">{{ board.description }}</div>{% endif %}
-    <div class="muted">by {{ board.owner.username|default:"—" }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
+    <div class="muted">by {{ board.owner|who }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
   </div>
   <div class="tools">
     {% if widgets %}<button type="button" class="btn2" id="refreshAll" title="Run every widget's query again">↻ Refresh all</button>{% endif %}
@@ -66,7 +66,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
             {% for q in addable %}{% if q.owner_id == request.user.id %}<option value="{{ q.pk }}">{{ q.name }}{% if q.blocked %} (heavy · needs approval){% endif %}</option>{% endif %}{% endfor %}
           </optgroup>
           <optgroup label="Other people's queries">
-            {% for q in addable %}{% if q.owner_id != request.user.id %}<option value="{{ q.pk }}">{{ q.name }} · {{ q.owner.username|default:"—" }}{% if q.blocked %} (heavy · needs approval){% endif %}</option>{% endif %}{% endfor %}
+            {% for q in addable %}{% if q.owner_id != request.user.id %}<option value="{{ q.pk }}">{{ q.name }} · {{ q.owner|who }}{% if q.blocked %} (heavy · needs approval){% endif %}</option>{% endif %}{% endfor %}
           </optgroup>
         </select></div>
       <div><label>Size</label><select name="width">{% for v, l in widths %}<option value="{{ v }}"{% if v == 3 %} selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>

@@ -11,7 +11,7 @@
     {% for d in page %}
       <tr>
         <td class="nw" title="{{ d.created }}">{{ d.created|timesince }} ago</td>
-        <td class="nw">{% if d.user == request.user %}<b>me</b>{% else %}{{ d.user.username|default:"—" }}{% endif %}</td>
+        <td class="nw">{% if d.user == request.user %}<b>me</b>{% else %}{{ d.user|who }}{% endif %}</td>
         <td class="nw">{{ d.fmt|upper }}</td>
         <td>
           {% if d.query %}<a href="{% url 'edit' d.query.pk %}" class="muted">{{ d.query.name }}</a>{% endif %}

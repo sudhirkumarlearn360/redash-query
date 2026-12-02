@@ -102,7 +102,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
     <form method="post" class="card" id="qform">
       {% csrf_token %}
       <h3><span>{% if obj %}{% if readonly %}{{ obj.name }}{% else %}Edit: {{ obj.name }}{% endif %}{% else %}New query{% endif %}</span>
-        {% if obj %}{% with st=obj.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ obj.health_label }}. Only heavy queries (Slow / Will choke) need approval.">{{ st.1 }}{% if st.0 == "approved" and obj.approved_by %} by {{ obj.approved_by.username }}{% endif %}</span>{% endwith %}{% endif %}</h3>
+        {% if obj %}{% with st=obj.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ obj.health_label }}. Only heavy queries (Slow / Will choke) need approval.">{{ st.1 }}{% if st.0 == "approved" and obj.approved_by %} by {{ obj.approved_by|who }}{% endif %}</span>{% endwith %}{% endif %}</h3>
       {% if obj.review_note %}<div class="flash {% if obj.status == 'rejected' %}error{% endif %}">Reviewer note: {{ obj.review_note }}</div>{% endif %}
       {{ form.non_field_errors }}{{ form.database }}
       <label>Name</label>{{ form.name.errors }}{{ form.name }}
@@ -126,7 +126,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
       {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
-      <span class="muted">Owned by {{ obj.owner.username|default:"someone else" }}. Saving creates your own copy.</span>{% endif %}
+      <span class="muted">Owned by {{ obj.owner|who:"someone else" }}. Saving creates your own copy.</span>{% endif %}
     </form>
     {% if obj %}
     <div class="card" style="margin-top:12px" id="boards">
@@ -165,7 +165,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
           {% if obj.status == "approved" %}<button name="action" value="revoke" class="ghost">Revoke approval</button>{% endif %}
         </form>
       {% endif %}
-      {% if reviews %}<div class="muted" style="margin-top:8px">{% for r in reviews %}{{ r.created|timesince }} ago: <b>{{ r.action }}</b>{% if r.actor %} by {{ r.actor.username }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}<br>{% endfor %}</div>{% endif %}
+      {% if reviews %}<div class="muted" style="margin-top:8px">{% for r in reviews %}{{ r.created|timesince }} ago: <b>{{ r.action }}</b>{% if r.actor %} by {{ r.actor|who }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}<br>{% endfor %}</div>{% endif %}
     </div>
     {% endif %}
     {% if obj and editable %}

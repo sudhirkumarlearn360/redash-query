@@ -5,7 +5,7 @@
 {% for q in pending %}
   <div class="card" style="margin-bottom:12px">
     <h3><span><a href="{% url 'edit' q.pk %}">{{ q.name }}</a></span>
-      <span class="muted">by {{ q.owner.username|default:"—" }} · {{ q.database|default:"no database" }} · {{ q.updated|timesince }} ago</span></h3>
+      <span class="muted">by {{ q.owner|who }} · {{ q.database|default:"no database" }} · {{ q.updated|timesince }} ago</span></h3>
     <pre class="sql open" style="margin:0 0 10px">{{ q.sql }}</pre>
     <div class="muted" style="margin-bottom:8px">
       <b>Health check:</b> <span class="st st-{% if q.health.level == 'fast' %}approved{% elif q.health.level == 'choke' or q.health.level == 'slow' %}rejected{% else %}pending{% endif %}">{{ q.health.label }}</span>
@@ -43,7 +43,7 @@
     {% for r in recent %}
       <tr><td class="nw">{{ r.created|timesince }} ago</td><td><a href="{% url 'edit' r.query_id %}">{{ r.query.name }}</a></td>
         <td class="nw"><span class="st st-{% if r.action == 'approved' %}approved{% else %}rejected{% endif %}">{{ r.action }}</span></td>
-        <td class="nw">{{ r.actor.username|default:"—" }}</td><td>{{ r.note }}</td></tr>
+        <td class="nw">{{ r.actor|who }}</td><td>{{ r.note }}</td></tr>
     {% empty %}<tr><td colspan="5" class="muted">No decisions yet.</td></tr>{% endfor %}
     </tbody>
   </table>

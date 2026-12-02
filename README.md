@@ -7,14 +7,16 @@ Minimal Django app: write read-only SQL against MySQL, save it, see it as a tabl
 cd simple-dash
 .venv/bin/python manage.py runserver 8001
 ```
-Open http://localhost:8001. Log in as `admin` / `admin`, then change the password in /admin.
+Open the `SITE_URL` address (e.g. http://127.0.0.1:8000) and **Sign in with Google**. There are no
+passwords: see [Sign-in (Google only)](#sign-in-google-only).
 
 ## Setup
 ```
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 cp .env.example .env      # then set SECRET_KEY and the MySQL settings
 .venv/bin/python manage.py migrate
-.venv/bin/python manage.py createsuperuser
+# add yourself (Google sign-in only; there is no password)
+.venv/bin/python manage.py sso_add_user you@careers360.com --role Approver --superuser
 ```
 
 ## Config (`.env`)
@@ -25,6 +27,51 @@ Every setting lives in `.env`, which is never committed. See `.env.example` for 
   `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `SCHEMA_CHECK_SECONDS` (30), `RESULT_CACHE_SECONDS` (300)
 
 Real environment variables override `.env`. Without `MYSQL_DB`, pick a database in the sidebar or write tables as `db.table`.
+
+## Sign-in (Google only)
+Everyone signs in with their company Google Workspace account: the app, the admin panel, everything.
+Nobody has a password, and none is stored.
+
+**Set up Google (once):**
+1. Google Cloud console > APIs & Services > **OAuth consent screen**:
+   - **Internal** if all company domains belong to *one* Google Workspace organisation.
+   - **External**, then *Publish app*, if they are separate organisations: Internal lets in only one org.
+     The domain list and "an admin adds people first" below still keep everyone else out.
+   - Scopes: `openid`, `email`, `profile` (no Google review needed).
+2. **Credentials > Create OAuth client ID > Web application.** Authorised redirect URIs:
+   `http://127.0.0.1:8000/login/google/callback/` (local) and `https://<your host>/login/google/callback/`.
+3. In `.env`: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`,
+   `SSO_ALLOWED_DOMAINS=careers360.com,careers360.in,entrance360.com,entrance360.in,academia360.in`,
+   and `SITE_URL` (the address people open; `https://…` when `DEBUG=0`, and its host in `ALLOWED_HOSTS`).
+   Behind nginx / a load balancer that terminates TLS, also `BEHIND_TLS_PROXY=1`.
+
+**Who can sign in:** only people an admin has added, with a company address. Google must also report the
+account's Workspace organisation (`hd`) as one of the listed domains, so personal Gmail accounts can't get
+in. At the first sign-in the person's Google account ID is linked; if their address is later given to
+someone else, that new account is refused until an admin checks it.
+
+**Adding people:** Admin > Users > *Add*: their Google email and a role (Viewer, Analyst, Approver).
+Or on the server: `manage.py sso_add_user a@careers360.com b@careers360.in --role Analyst`.
+Give an old account an email (keeps its queries and history):
+`manage.py sso_add_user you@careers360.com --role Approver --superuser --existing admin`.
+
+**Removing access:** Admin > Users > untick **Active** (or the *Turn off access* action). They're signed out
+on their next click. *Sign out everywhere now* ends all their sessions but keeps access. Users can't be
+deleted: their queries and audit history would lose their owner.
+
+**Sessions:** last `SESSION_HOURS` (12). After that, one click on *Sign in with Google* again. **Log out**
+signs out of Simple Dash only; you stay signed in to Google. If a session ends mid-work, the page shows
+*Sign in again* (opens a new tab, so unsaved SQL stays), then retry.
+
+**Emergency access** (Google down, or not set up yet), on the server:
+`manage.py sso_login_link you@careers360.com` prints a link that works once, for `LOGIN_LINK_MINUTES` (10).
+Opening it shows a *Sign in* button, so link previews in chat or mail can't use it up.
+
+**Audit:** Admin > *Login events* lists every sign-in, refusal (with the reason), sign-out and issued link.
+
+Upgrading an existing install: `migrate` removes every stored password and ends current sessions. Run
+`sso_add_user … --existing <username>` for each existing account (or let an admin set emails), then sign in
+with Google. (Going back to a password build would need `manage.py changepassword`.)
 
 ## Results: every row, page by page
 - Nothing is cut off silently. Every row comes back and is shown like Redash: 25 rows per page

@@ -231,3 +231,59 @@ class DownloadLog(models.Model):
 
     class Meta:
         ordering = ["-created"]
+
+
+# ---------------------------------------------------------------- sign-in (Google SSO only)
+class SSOIdentity(models.Model):
+    """The Google account (stable `sub`) a user signs in with. Linked at the first sign-in."""
+
+    user = models.OneToOneField(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="sso")
+    provider = models.CharField(max_length=20, default="google")
+    subject = models.CharField("Google account ID", max_length=255)
+    email = models.EmailField(blank=True)
+    hd = models.CharField("Workspace domain", max_length=255, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+    last_seen = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "linked Google account"
+        constraints = [models.UniqueConstraint(fields=["provider", "subject"], name="sso_unique_subject")]
+
+    def __str__(self):
+        return f"{self.email} ({self.provider})"
+
+
+class LoginLink(models.Model):
+    """One-time emergency sign-in link (manage.py sso_login_link). Only a hash of the token is kept."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    token_hash = models.CharField(max_length=64, unique=True)
+    expires_at = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True)
+    used_ip = models.GenericIPAddressField(null=True, blank=True)
+    created_by = models.CharField(max_length=150, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created"]
+
+
+class LoginEvent(models.Model):
+    """Audit trail of sign-ins, refusals and sign-outs. Never holds tokens or secrets."""
+
+    GOOGLE, LINK, LOGOUT, ADMIN_SIGNOUT, LINK_ISSUED = "google", "link", "logout", "admin_signout", "link_issued"
+    METHODS = [(GOOGLE, "Google sign-in"), (LINK, "One-time link"), (LOGOUT, "Log out"),
+               (ADMIN_SIGNOUT, "Signed out by admin"), (LINK_ISSUED, "Link issued")]
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    email = models.CharField(max_length=254, blank=True)
+    hd = models.CharField("Workspace domain", max_length=255, blank=True)
+    method = models.CharField(max_length=20, choices=METHODS)
+    ok = models.BooleanField(default=False)
+    reason = models.CharField(max_length=40, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created"]

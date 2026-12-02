@@ -38,6 +38,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "dash.sso.SignedOutMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
 ]
 TEMPLATES = [{
@@ -48,7 +49,7 @@ TEMPLATES = [{
         "django.contrib.auth.context_processors.auth",
         "django.contrib.messages.context_processors.messages",
         "dash.context.nav",
-    ]},
+    ], "builtins": ["dash.templatetags.dash_extras"]},
 }]
 # App's own data (saved queries, history) lives in SQLite; queries run against MySQL below.
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / env("APP_DB_FILE", "app.sqlite3")}}
@@ -103,3 +104,51 @@ AI_EFFORT = env("AI_EFFORT", "medium")
 AI_DAILY_LIMIT = int(env("AI_DAILY_LIMIT", "50"))
 AI_TIMEOUT = float(env("AI_TIMEOUT", "90"))
 AI_CACHE_HOURS = int(env("AI_CACHE_HOURS", "24"))
+
+# --- Sign-in: Google Workspace only. No passwords anywhere (app and admin). ---
+GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = env("GOOGLE_CLIENT_SECRET", "").strip()
+SSO_ALLOWED_DOMAINS = [d.strip().lower().lstrip("@") for d in env("SSO_ALLOWED_DOMAINS", "").split(",") if d.strip()]
+SITE_URL = env("SITE_URL", "http://127.0.0.1:8000" if DEBUG else "").strip().rstrip("/")
+SESSION_HOURS = float(env("SESSION_HOURS", "12"))
+LOGIN_LINK_MINUTES = int(env("LOGIN_LINK_MINUTES", "10"))
+BEHIND_TLS_PROXY = env("BEHIND_TLS_PROXY", "0") == "1"
+
+AUTHENTICATION_BACKENDS = ["dash.sso.SSOBackend"]        # refuses passwords; permissions as usual
+SESSION_COOKIE_AGE = int(SESSION_HOURS * 3600)
+SESSION_COOKIE_SAMESITE = "Lax"                           # Google's redirect back is a top-level GET
+SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
+CSRF_TRUSTED_ORIGINS = [SITE_URL] if SITE_URL else []
+CSRF_FAILURE_VIEW = "dash.sso_views.csrf_failure"
+if BEHIND_TLS_PROXY:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+
+
+def check_sso(debug, client_id, client_secret, domains, site_url, allowed_hosts):
+    """Problems with the sign-in settings (empty list = fine). Run at startup."""
+    from urllib.parse import urlsplit
+    from django.http.request import validate_host
+    problems = []
+    if bool(client_id) != bool(client_secret):
+        problems.append("set both GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET")
+    if client_id and not domains:
+        problems.append("SSO_ALLOWED_DOMAINS is empty: list the company domains that may sign in")
+    if not debug and not client_id:
+        problems.append("GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET are required when DEBUG=0 (Google is the only sign-in)")
+    if not site_url:
+        if client_id or not debug:
+            problems.append("SITE_URL is required (e.g. https://dash.example.com)")
+    else:
+        parts = urlsplit(site_url)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.path not in ("", "/"):
+            problems.append("SITE_URL must look like https://dash.example.com (no path)")
+        elif not debug and parts.scheme != "https":
+            problems.append("SITE_URL must use https when DEBUG=0")
+        elif not validate_host(parts.hostname, allowed_hosts):
+            problems.append(f"SITE_URL host {parts.hostname!r} is not in ALLOWED_HOSTS")
+    return problems
+
+
+_sso_problems = check_sso(DEBUG, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SSO_ALLOWED_DOMAINS, SITE_URL, ALLOWED_HOSTS)
+if _sso_problems:
+    raise ImproperlyConfigured("Sign-in settings: " + "; ".join(_sso_problems))

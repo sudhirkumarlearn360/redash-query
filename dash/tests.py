@@ -37,7 +37,7 @@ class HistoryAndScopeTests(TestCase):
                              status=Query.APPROVED, approved_hash=fingerprint("", "SELECT 2"))
         QueryRun.objects.create(user=self.me, sql="SELECT 'mine-run'")
         QueryRun.objects.create(user=self.other, sql="SELECT 'other-run'", ok=False, error="boom")
-        self.client.login(username="me", password="pw")
+        self.client.force_login(self.me)
 
     def get(self, url):
         return self.client.get(url, HTTP_HOST="localhost").content.decode()
@@ -763,12 +763,13 @@ class AITests(TestCase):
 
 
 class LoginTests(TestCase):
-    def test_non_staff_users_can_log_in(self):
+    def test_passwords_never_sign_anyone_in(self):
         u = User.objects.create_user("plain", password="pw-123-xyz")
         u.groups.add(Group.objects.get(name="Viewers"))
-        r = self.client.post("/login/", {"username": "plain", "password": "pw-123-xyz"}, HTTP_HOST="localhost")
-        self.assertEqual(r.status_code, 302)
-        self.assertEqual(self.client.get("/", HTTP_HOST="localhost").status_code, 200)
+        self.assertFalse(self.client.login(username="plain", password="pw-123-xyz"))
+        r = self.client.post("/login/", {"username": "plain", "password": "pw-123-xyz"})
+        self.assertEqual(r.status_code, 405)
+        self.assertNotIn("_auth_user_id", self.client.session)
 
     def test_anonymous_redirected_to_login(self):
         r = self.client.get("/", HTTP_HOST="localhost")
@@ -1446,3 +1447,521 @@ class EnvLoaderTests(TestCase):
             finally:
                 os.environ.pop("SD_TEST_A", None)
                 os.environ.pop("SD_TEST_B", None)
+
+
+# ================================================================ Google sign-in (SSO only)
+from urllib.parse import parse_qs, urlsplit  # noqa: E402
+
+from .models import LoginEvent, LoginLink, SSOIdentity  # noqa: E402
+
+DOMAINS = ["careers360.com", "careers360.in", "entrance360.com", "entrance360.in", "academia360.in"]
+CLIENT_ID = "cid-123.apps.googleusercontent.com"
+SSO = override_settings(GOOGLE_CLIENT_ID=CLIENT_ID, GOOGLE_CLIENT_SECRET="secret", SSO_ALLOWED_DOMAINS=DOMAINS,
+                        SITE_URL="http://testserver", CACHES=LOCMEM)
+
+
+def _claims(**kw):
+    c = {"sub": "g-1", "email": "asha@careers360.com", "email_verified": True, "hd": "careers360.com",
+         "given_name": "Asha", "family_name": "Rao"}
+    c.update(kw)
+    return {k: v for k, v in c.items() if v is not None}
+
+
+def _person(email="asha@careers360.com", role="Analysts", **kw):
+    u = User.objects.create(username=email.lower(), email=email, **kw)
+    u.set_unusable_password()
+    u.save()
+    u.groups.add(Group.objects.get(name=role))
+    return u
+
+
+@SSO
+class SSOMatchTests(TestCase):
+    def match(self, **kw):
+        from . import sso
+        return sso.match_user(_claims(**kw))
+
+    def refused(self, reason, **kw):
+        from . import sso
+        with self.assertRaises(sso.Refused) as cm:
+            self.match(**kw)
+        self.assertEqual(cm.exception.reason, reason)
+        return cm.exception
+
+    def test_first_sign_in_links_google_account_and_names(self):
+        u = _person()
+        self.assertEqual(self.match(), u)
+        ident = SSOIdentity.objects.get(user=u)
+        self.assertEqual((ident.subject, ident.hd), ("g-1", "careers360.com"))
+        u.refresh_from_db()
+        self.assertEqual(u.get_full_name(), "Asha Rao")
+
+    def test_every_company_domain_works(self):
+        for i, d in enumerate(DOMAINS):
+            u = _person(f"p{i}@{d}")
+            self.assertEqual(self.match(sub=f"s{i}", email=f"p{i}@{d}", hd=d), u)
+
+    def test_secondary_domain_with_primary_hd(self):
+        u = _person("ravi@careers360.in")
+        self.assertEqual(self.match(email="ravi@careers360.in", hd="careers360.com"), u)
+
+    def test_domain_rules(self):
+        _person("x@gmail.com")
+        self.refused("wrong_domain", email="x@gmail.com", hd=None)
+        e = self.refused("wrong_domain", email="asha@careers360.com", hd=None)       # personal account
+        self.assertIn("personal account", e.message)
+        e = self.refused("wrong_domain", email="asha@careers360.com", hd="other.org")
+        self.assertIn("other.org", e.message)
+        self.refused("wrong_domain", email="a@careers360.com.evil.com", hd="careers360.com")
+        self.refused("wrong_domain", email="a@xcareers360.com", hd="careers360.com")
+        self.refused("wrong_domain", email="a@careers360.com", hd="xcareers360.com")
+
+    def test_unverified_email_refused(self):
+        _person()
+        self.refused("unverified", email_verified=False)
+        self.refused("unverified", email_verified=None)
+
+    def test_not_added_and_case_insensitive(self):
+        e = self.refused("not_added", email="new@careers360.com")
+        self.assertIn("new@careers360.com", e.message)
+        u = _person("Asha@Careers360.com")
+        self.assertEqual(self.match(email="asha@careers360.com"), u)
+
+    def test_inactive_refused_and_not_linked(self):
+        _person(is_active=False)
+        self.refused("inactive")
+        self.assertFalse(SSOIdentity.objects.exists())
+
+    def test_duplicate_email_is_a_conflict(self):
+        _person()
+        User.objects.create(username="dupe", email="ASHA@careers360.com")
+        self.refused("conflict")
+
+    def test_recycled_address_cannot_take_over(self):
+        u = _person()
+        self.match()                                   # Asha links g-1
+        self.refused("relinked", sub="g-2")            # a new person given the same address
+        self.assertEqual(SSOIdentity.objects.get(user=u).subject, "g-1")
+
+    def test_email_change_in_workspace_follows_the_google_id(self):
+        u = _person()
+        self.match()
+        self.assertEqual(self.match(email="asha.rao@careers360.com"), u)
+        u.refresh_from_db()
+        self.assertEqual(u.email, "asha.rao@careers360.com")
+        _person("taken@careers360.com", role="Viewers")
+        self.refused("conflict", email="taken@careers360.com")
+
+
+def _fake_google(app, nonce_holder, key, claims_fn, fetch_error=None):
+    """Patch Authlib's network calls; everything else (state, PKCE, ID-token checks) is real."""
+    from joserfc import jwt
+    meta = {"issuer": "https://accounts.google.com", "authorization_endpoint": "https://accounts.google.com/o/oauth2/v2/auth",
+            "token_endpoint": "https://oauth2.googleapis.com/token", "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+            "id_token_signing_alg_values_supported": ["RS256"]}
+    jwks = {"keys": [key.as_dict(private=False)]}
+
+    def fetch_access_token(**kw):
+        if fetch_error:
+            raise fetch_error
+        signing_key = claims_fn.get("_key", key)
+        claims = {k: v for k, v in claims_fn["claims"](nonce_holder["nonce"]).items()}
+        return {"access_token": "at", "token_type": "Bearer", "expires_in": 3600,
+                "id_token": jwt.encode({"alg": "RS256", "kid": signing_key.kid}, claims, signing_key)}
+    return [patch.object(app, "load_server_metadata", return_value=meta),
+            patch.object(app, "fetch_jwk_set", return_value=jwks),
+            patch.object(app, "fetch_access_token", side_effect=fetch_access_token)]
+
+
+@SSO
+class SSOFlowTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from joserfc.jwk import RSAKey
+        cls.key = RSAKey.generate_key(2048, parameters={"kid": "k1", "alg": "RS256", "use": "sig"})
+        cls.other_key = RSAKey.generate_key(2048, parameters={"kid": "k2", "alg": "RS256", "use": "sig"})
+
+    def setUp(self):
+        import time
+        from . import sso
+        self.app = sso.google()
+        self.nonce = {}
+        self.spec = {"claims": lambda nonce: {
+            "iss": "https://accounts.google.com", "aud": CLIENT_ID, "azp": CLIENT_ID, "sub": "g-1",
+            "email": "asha@careers360.com", "email_verified": True, "hd": "careers360.com", "nonce": nonce,
+            "iat": int(time.time()), "exp": int(time.time()) + 3600, "given_name": "Asha", "family_name": "Rao"}}
+
+    def start(self, next_url="/queries/"):
+        with _fake_google(self.app, self.nonce, self.key, self.spec)[0]:
+            r = self.client.get("/login/google/", {"next": next_url})
+        self.assertEqual(r.status_code, 302)
+        q = parse_qs(urlsplit(r["Location"]).query)
+        self.nonce["nonce"] = q["nonce"][0]
+        return r, q
+
+    def finish(self, q, fetch_error=None):
+        patches = _fake_google(self.app, self.nonce, self.key, self.spec, fetch_error)
+        with patches[0], patches[1], patches[2]:
+            return self.client.get("/login/google/callback/", {"code": "c", "state": q["state"][0]})
+
+    def error_shown(self):
+        return self.client.get("/login/").content.decode()
+
+    def test_start_sends_pkce_state_nonce_and_workspace_hint(self):
+        r, q = self.start()
+        self.assertTrue(r["Location"].startswith("https://accounts.google.com/o/oauth2/v2/auth?"))
+        self.assertEqual(q["client_id"], [CLIENT_ID])
+        self.assertEqual(q["redirect_uri"], ["http://testserver/login/google/callback/"])
+        self.assertEqual(q["code_challenge_method"], ["S256"])
+        self.assertEqual(q["hd"], ["*"])
+        self.assertEqual(q["prompt"], ["select_account"])
+        self.assertIn("openid", q["scope"][0])
+        for k in ("state", "nonce", "code_challenge"):
+            self.assertTrue(q[k][0])
+
+    @override_settings(SSO_ALLOWED_DOMAINS=["careers360.com"])
+    def test_single_domain_hint(self):
+        _, q = self.start()
+        self.assertEqual(q["hd"], ["careers360.com"])
+
+    def test_full_sign_in(self):
+        u = _person()
+        _, q = self.start("/queries/")
+        r = self.finish(q)
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], "/queries/")
+        self.assertEqual(int(self.client.session["_auth_user_id"]), u.pk)
+        self.assertTrue(LoginEvent.objects.filter(method="google", ok=True, user=u).exists())
+        self.assertEqual(self.client.get("/queries/").status_code, 200)
+        # group permissions still work (the backend extends ModelBackend)
+        u = User.objects.get(pk=u.pk)
+        self.assertTrue(u.has_perm("dash.run_adhoc") and u.has_perm("dash.download_data"))
+
+    def test_both_issuer_forms_accepted(self):
+        _person()
+        base = self.spec["claims"]
+        self.spec["claims"] = lambda n: {**base(n), "iss": "accounts.google.com"}
+        _, q = self.start()
+        self.finish(q)
+        self.assertIn("_auth_user_id", self.client.session)
+
+    def _rejected(self, reason="bad_token", **override):
+        _person()
+        base = self.spec["claims"]
+        self.spec["claims"] = lambda n: {**base(n), **override}
+        _, q = self.start()
+        r = self.finish(q)
+        self.assertEqual(r["Location"], "/login/")
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertTrue(LoginEvent.objects.filter(method="google", ok=False, reason=reason).exists(), reason)
+
+    def test_wrong_audience_rejected(self):
+        self._rejected(aud="someone-else.apps.googleusercontent.com", azp="someone-else.apps.googleusercontent.com")
+
+    def test_wrong_issuer_rejected(self):
+        self._rejected(iss="https://evil.example.com")
+
+    def test_wrong_nonce_rejected(self):
+        self._rejected(nonce="replayed")
+
+    def test_expired_token_rejected(self):
+        self._rejected(exp=1_000_000_000, iat=999_999_000)
+
+    def test_unknown_signing_key_rejected(self):
+        self.spec["_key"] = self.other_key
+        self._rejected()
+
+    def test_not_added_shows_a_clear_message(self):
+        _, q = self.start()
+        self.finish(q)
+        page = self.error_shown()
+        self.assertIn("hasn&#x27;t been added", page)
+        self.assertIn("asha@careers360.com", page)
+        self.assertTrue(LoginEvent.objects.filter(reason="not_added", email="asha@careers360.com").exists())
+
+    def test_cancel_state_and_network_errors_are_friendly(self):
+        from authlib.integrations.base_client.errors import OAuthError
+        from requests import ConnectionError as ReqConnError
+        r = self.client.get("/login/google/callback/", {"error": "access_denied", "state": "x"})
+        self.assertEqual(r["Location"], "/login/")
+        self.assertIn("cancelled", self.error_shown())
+        r = self.client.get("/login/google/callback/", {"code": "c", "state": "never-issued"})
+        self.assertIn("another tab", self.error_shown())
+        _, q = self.start()
+        self.finish(q, fetch_error=OAuthError("invalid_grant"))
+        self.assertIn("couldn&#x27;t complete", self.error_shown())
+        _, q = self.start()
+        self.finish(q, fetch_error=ReqConnError("down"))
+        self.assertIn("Couldn&#x27;t reach Google", self.error_shown())
+        self.assertEqual(set(LoginEvent.objects.values_list("reason", flat=True)),
+                         {"cancelled", "expired", "google_error", "network"})
+
+    def test_state_is_single_use(self):
+        _person()
+        _, q = self.start()
+        self.finish(q)
+        self.client.post("/logout/")
+        self.finish(q)                                   # replaying the same callback
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_next_is_cleaned(self):
+        _person()
+        _, q = self.start("https://evil.example.com/x")
+        self.assertEqual(self.finish(q)["Location"], "/")
+
+    def test_wrong_host_goes_to_site_url_first(self):
+        r = self.client.get("/login/google/?next=/queries/", HTTP_HOST="localhost")
+        self.assertEqual(r["Location"], "http://testserver/login/google/?next=/queries/")
+        r = self.client.get("/login/", HTTP_HOST="localhost")
+        self.assertEqual(r["Location"], "http://testserver/login/")
+
+    @override_settings(GOOGLE_CLIENT_ID="", GOOGLE_CLIENT_SECRET="")
+    def test_not_configured_page_explains(self):
+        page = self.client.get("/login/").content.decode()
+        self.assertIn("set up yet", page)
+        self.assertIn("sso_login_link", page)
+        self.assertNotIn('id="googleBtn"', page)
+
+
+@SSO
+class LoginLinkTests(TestCase):
+    def setUp(self):
+        from . import sso
+        self.u = _person()
+        self.token = sso.create_link(self.u, 10, "ops")
+
+    def test_only_the_hash_is_stored(self):
+        link = LoginLink.objects.get()
+        self.assertNotEqual(link.token_hash, self.token)
+        self.assertNotIn(self.token, str(LoginLink.objects.values().get()))
+
+    def test_get_shows_confirm_and_does_not_use_it(self):
+        for _ in range(3):
+            r = self.client.get(f"/login/link/{self.token}/")
+            self.assertEqual(r.status_code, 200)
+            self.assertContains(r, 'id="useLink"')
+        self.assertIsNone(LoginLink.objects.get().used_at)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_post_signs_in_once(self):
+        r = self.client.post(f"/login/link/{self.token}/")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(int(self.client.session["_auth_user_id"]), self.u.pk)
+        self.client.post("/logout/")
+        r = self.client.post(f"/login/link/{self.token}/")
+        self.assertEqual(r.status_code, 410)
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertEqual(list(LoginEvent.objects.filter(method="link").values_list("ok", flat=True)), [False, True])
+
+    def test_expired_wrong_and_inactive_are_refused(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        LoginLink.objects.update(expires_at=timezone.now() - timedelta(seconds=1))
+        self.assertEqual(self.client.post(f"/login/link/{self.token}/").status_code, 410)
+        self.assertEqual(self.client.get("/login/link/not-a-token/").status_code, 410)
+        from . import sso
+        t2 = sso.create_link(self.u, 10)
+        self.u.is_active = False
+        self.u.save()
+        self.assertEqual(self.client.post(f"/login/link/{t2}/").status_code, 410)
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_command_prints_a_working_link(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command("sso_login_link", "ASHA@careers360.com", stdout=out, stderr=StringIO())
+        url = out.getvalue().strip()
+        self.assertTrue(url.startswith("http://testserver/login/link/"))
+        self.assertEqual(self.client.post(urlsplit(url).path).status_code, 302)
+        self.assertTrue(LoginEvent.objects.filter(method="link_issued", user=self.u).exists())
+
+
+@SSO
+class SessionTests(TestCase):
+    def setUp(self):
+        self.u = _person()
+        self.client.force_login(self.u)
+
+    def test_logout_is_post_only_and_logged(self):
+        self.assertEqual(self.client.get("/logout/").status_code, 405)
+        r = self.client.post("/logout/")
+        self.assertEqual(r["Location"], "/login/?signed_out=1")
+        self.assertNotIn("_auth_user_id", self.client.session)
+        self.assertTrue(LoginEvent.objects.filter(method="logout", user=self.u).exists())
+        self.assertContains(self.client.get("/login/?signed_out=1"), "still signed in to Google")
+
+    def test_deactivated_user_is_signed_out_on_next_request(self):
+        self.assertEqual(self.client.get("/queries/").status_code, 200)
+        User.objects.filter(pk=self.u.pk).update(is_active=False)
+        self.assertEqual(self.client.get("/queries/").status_code, 302)
+
+    def test_sign_out_everywhere_ends_sessions(self):
+        from . import sso
+        sso.sign_out_everywhere(User.objects.get(pk=self.u.pk))
+        self.assertEqual(self.client.get("/queries/").status_code, 302)
+
+    def test_session_length(self):
+        from django.conf import settings
+        self.assertEqual(settings.SESSION_COOKIE_AGE, int(settings.SESSION_HOURS * 3600))
+        self.assertEqual(settings.SESSION_COOKIE_SAMESITE, "Lax")
+        self.assertEqual(settings.AUTHENTICATION_BACKENDS, ["dash.sso.SSOBackend"])
+
+
+@SSO
+class AppWideTests(TestCase):
+    def test_every_api_url_gives_401_json_when_signed_out(self):
+        for url in ["/api/run/", "/api/analyze/", "/api/analyze/ai/", "/api/query/1/", "/api/query/1/download/",
+                    "/api/download/", "/api/databases/", "/api/schema/x/"]:
+            for method in (self.client.get, self.client.post):
+                r = method(url)
+                self.assertEqual(r.status_code, 401, url)
+                self.assertEqual(r.json()["code"], "signed_out")
+
+    def test_signed_out_form_post_returns_to_the_page(self):
+        r = self.client.post("/dashboards/5/settings/", {"name": "x"},
+                             HTTP_REFERER="http://testserver/dashboards/5/?edit=1")
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(r["Location"], "/login/?next=/dashboards/5/%3Fedit%3D1")
+        r = self.client.post("/query/1/delete/", HTTP_REFERER="https://evil.example.com/")
+        self.assertEqual(r["Location"], "/login/?next=/")
+
+    def test_names_shown_instead_of_usernames(self):
+        me = _person("asha@careers360.com", first_name="Asha", last_name="Rao")
+        other = _person("ravi@careers360.in", first_name="Ravi", last_name="K")
+        Query.objects.create(name="q-other", sql="SELECT 1", owner=other)
+        self.client.force_login(me)
+        page = self.client.get("/queries/?scope=all").content.decode()
+        self.assertIn("Ravi K", page)
+        self.assertIn("Asha Rao", page)                   # nav
+        self.assertNotIn("ravi@careers360.in</td>", page)
+
+    def test_csrf_failure_page_is_friendly(self):
+        from django.test import Client
+        c = Client(enforce_csrf_checks=True)
+        c.force_login(_person())
+        r = c.post("/dashboards/new/", {"name": "x"})
+        self.assertEqual(r.status_code, 403)
+        self.assertContains(r, "reload", status_code=403)
+
+    def test_login_page_hides_the_app_nav(self):
+        page = self.client.get("/login/").content.decode()
+        self.assertNotIn(">Queries<", page)
+        self.assertIn('id="googleBtn"', page)
+        self.assertIn("@academia360.in", page)
+
+
+@SSO
+class AdminSSOTests(TestCase):
+    def setUp(self):
+        self.admin = _person("boss@careers360.com", role="Approvers", is_staff=True, is_superuser=True)
+        self.client.force_login(self.admin)
+
+    def test_admin_login_and_password_pages(self):
+        anon = self.client_class()
+        r = anon.get("/admin/login/?next=/admin/dash/query/")
+        self.assertEqual(r["Location"], "/login/?next=/admin/dash/query/")
+        self.assertTrue(anon.get("/admin/")["Location"].startswith("/admin/login/"))
+        self.assertEqual(self.client.get("/admin/password_change/").status_code, 404)
+        self.assertEqual(self.client.get(f"/admin/auth/user/{self.admin.pk}/password/").status_code, 404)
+
+    def test_admin_logout_signs_out(self):
+        r = self.client.post("/admin/logout/")
+        self.assertEqual(r["Location"], "/login/?signed_out=1")
+        self.assertNotIn("_auth_user_id", self.client.session)
+
+    def test_add_person_by_email_and_role(self):
+        page = self.client.get("/admin/auth/user/add/").content.decode()
+        self.assertNotIn("password", page.lower().split("<form")[1].split("</form>")[0].replace("password_change", ""))
+        r = self.client.post("/admin/auth/user/add/", {"email": "new.person@entrance360.in", "role":
+                             Group.objects.get(name="Analysts").pk, "first_name": "", "last_name": ""})
+        self.assertEqual(r.status_code, 302, r.content.decode()[:2000])
+        u = User.objects.get(email="new.person@entrance360.in")
+        self.assertEqual(u.username, "new.person@entrance360.in")
+        self.assertFalse(u.has_usable_password())
+        self.assertTrue(u.has_perm("dash.run_adhoc"))
+
+    def test_add_person_refuses_duplicates_and_other_domains(self):
+        analysts = Group.objects.get(name="Analysts").pk
+        for email in ["BOSS@careers360.com", "someone@gmail.com", ""]:
+            r = self.client.post("/admin/auth/user/add/", {"email": email, "role": analysts})
+            self.assertEqual(r.status_code, 200, email)
+        self.assertEqual(User.objects.count(), 1)
+
+    def test_users_cannot_be_deleted_and_list_shows_people(self):
+        _person("ravi@careers360.in", role="Viewers")
+        page = self.client.get("/admin/auth/user/").content.decode()
+        self.assertIn("ravi@careers360.in", page)
+        self.assertIn("Viewers", page)
+        self.assertNotIn('value="delete_selected"', page)
+        self.assertEqual(self.client.get(f"/admin/auth/user/{self.admin.pk}/delete/").status_code, 403)
+
+    def test_sign_out_everywhere_action(self):
+        victim = _person("ravi@careers360.in", role="Viewers")
+        other = self.client_class()
+        other.force_login(victim)
+        self.client.post("/admin/auth/user/", {"action": "sign_out_everywhere", "_selected_action": [victim.pk]})
+        self.assertEqual(other.get("/queries/").status_code, 302)
+        self.assertTrue(LoginEvent.objects.filter(method="admin_signout", user=victim).exists())
+
+    def test_changing_email_unlinks_google(self):
+        from . import sso
+        p = _person()
+        sso.match_user(_claims())
+        r = self.client.post(f"/admin/auth/user/{p.pk}/change/", {
+            "email": "asha.new@careers360.com", "first_name": "Asha", "last_name": "Rao", "is_active": "on",
+            "groups": [Group.objects.get(name="Analysts").pk], "sso-TOTAL_FORMS": "1", "sso-INITIAL_FORMS": "1",
+            "sso-MIN_NUM_FORMS": "0", "sso-MAX_NUM_FORMS": "1", "sso-0-id": SSOIdentity.objects.get().pk,
+            "sso-0-user": p.pk})
+        self.assertEqual(r.status_code, 302, r.content.decode()[:3000])
+        self.assertFalse(SSOIdentity.objects.exists())
+
+    def test_add_user_command(self):
+        from io import StringIO
+        from django.core.management import call_command
+        old = User.objects.create(username="admin1")
+        call_command("sso_add_user", "a1@careers360.in", "--role", "Approver", "--existing", "admin1",
+                     stdout=StringIO())
+        old.refresh_from_db()
+        self.assertEqual(old.email, "a1@careers360.in")
+        self.assertTrue(old.has_perm("dash.approve_query"))
+        call_command("sso_add_user", "x@careers360.com", "y@entrance360.com", "--role", "viewers", stdout=StringIO())
+        self.assertEqual(User.objects.filter(groups__name="Viewers").count(), 2)
+        from django.core.management.base import CommandError
+        for bad in (["z@gmail.com", "--role", "Viewer"], ["x@careers360.com", "--role", "Viewer"],
+                    ["q@careers360.com", "--role", "Boss"]):
+            with self.assertRaises(CommandError):
+                call_command("sso_add_user", *bad, stdout=StringIO())
+
+
+class SSOSettingsTests(TestCase):
+    def check(self, debug=True, cid="", secret="", domains=None, site="http://127.0.0.1:8000",
+              hosts=("localhost", "127.0.0.1")):
+        import settings as project_settings
+        return project_settings.check_sso(debug, cid, secret, domains or [], site, list(hosts))
+
+    def test_startup_checks(self):
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.check(cid="a", secret="b", domains=["careers360.com"]), [])
+        self.assertTrue(self.check(cid="a"))                                   # secret missing
+        self.assertTrue(self.check(cid="a", secret="b"))                       # no domains
+        self.assertTrue(self.check(debug=False))                               # no Google in production
+        ok_prod = dict(debug=False, cid="a", secret="b", domains=["careers360.com"], hosts=["dash.careers360.com"])
+        self.assertEqual(self.check(site="https://dash.careers360.com", **ok_prod), [])
+        self.assertTrue(self.check(site="http://dash.careers360.com", **ok_prod))     # https required
+        self.assertTrue(self.check(site="https://other.com", **ok_prod))             # host not allowed
+        self.assertTrue(self.check(site="", **ok_prod))
+        self.assertTrue(self.check(site="https://dash.careers360.com/app", **ok_prod))
+
+
+class SSOMigrationTests(TestCase):
+    def test_password_wipe(self):
+        import importlib
+        from django.apps import apps as global_apps
+        mig = importlib.import_module("dash.migrations.0012_sso")
+        u = User.objects.create_user("legacy", password="pw-123-xyz")
+        Query.objects.create(name="kept", sql="SELECT 1", owner=u)
+        mig.wipe_passwords(global_apps, None)
+        u.refresh_from_db()
+        self.assertFalse(u.has_usable_password())
+        self.assertTrue(Query.objects.filter(owner=u, name="kept").exists())

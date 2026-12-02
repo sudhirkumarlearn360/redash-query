@@ -1,0 +1,9 @@
+{% extends "dash/base.html" %}
+{% block title %}Signed in{% endblock %}
+{% block content %}
+<div class="card" style="max-width:420px;margin:48px auto;text-align:center;padding:24px">
+  <h3 style="justify-content:center"><span>You're signed in again</span></h3>
+  <p>Go back to your other tab and retry. You can close this one.</p>
+  <p><a href="{% url 'dashboards' %}">Or open Dashboards</a></p>
+</div>
+{% endblock %}

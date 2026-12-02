@@ -10,8 +10,8 @@
     {% for q in page %}
       <tr>
         <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
-        <td class="nw">{% with st=q.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ q.health_label }}{% if st.0 == 'approved' and q.approved_by %} · approved by {{ q.approved_by.username }}{% endif %}">{{ st.1 }}</span>{% endwith %}</td>
-        <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner.username|default:"—" }}{% endif %}</td>
+        <td class="nw">{% with st=q.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ q.health_label }}{% if st.0 == 'approved' and q.approved_by %} · approved by {{ q.approved_by|who }}{% endif %}">{{ st.1 }}</span>{% endwith %}</td>
+        <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner|who }}{% endif %}</td>
         <td class="nw">{{ q.database|default:"—" }}</td>
         <td class="nw">{{ q.get_chart_display }}</td>
         <td class="nw">{{ q.n_boards|default:"—" }}</td>

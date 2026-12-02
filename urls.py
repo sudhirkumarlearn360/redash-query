@@ -1,13 +1,21 @@
 from django.contrib import admin
-from django.contrib.auth import views as auth_views
-from django.urls import path
+from django.urls import path, re_path
 
-from dash import views
+from dash import sso_views, views
 
 urlpatterns = [
+    # Sign-in is Google only: the admin's own password pages are replaced or removed.
+    path("admin/login/", sso_views.admin_login),
+    path("admin/logout/", sso_views.logout_view),
+    re_path(r"^admin/password_change/", sso_views.not_found),
+    re_path(r"^admin/auth/user/[^/]+/password/", sso_views.not_found),
     path("admin/", admin.site.urls),
-    path("login/", auth_views.LoginView.as_view(redirect_authenticated_user=True), name="login"),
-    path("logout/", auth_views.LogoutView.as_view(), name="logout"),
+    path("login/", sso_views.login_page, name="login"),
+    path("login/google/", sso_views.google_start, name="sso_start"),
+    path("login/google/callback/", sso_views.google_callback, name="sso_callback"),
+    path("login/link/<str:token>/", sso_views.link_login, name="sso_link"),
+    path("logout/", sso_views.logout_view, name="logout"),
+    path("signed-in/", sso_views.signed_in, name="signed_in"),
     path("", views.dashboard_list, name="dashboards"),
     path("dashboards/new/", views.dashboard_new, name="dashboard_new"),
     path("dashboards/<int:pk>/", views.board, name="board"),
