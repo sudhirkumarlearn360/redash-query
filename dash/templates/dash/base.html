@@ -86,7 +86,8 @@ function setTheme(t) {
     const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
     setTheme(order[(order.indexOf(cur) + 1) % 3]);
   });
-  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", chartColors);   // OS switch in Auto
+  const mq = window.matchMedia && matchMedia("(prefers-color-scheme: dark)");   // OS switch in Auto
+  if (mq && mq.addEventListener) mq.addEventListener("change", chartColors);
   chartColors();
 })();
 function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
@@ -101,9 +102,12 @@ function render(el, data, chart, x, y){
     el.innerHTML = h + '</tbody></table>';
   } else {
     const c = document.createElement("canvas"); el.appendChild(c);
+    // colours are functions, so a theme switch re-reads them on chart.update()
+    const muted = () => cssVar("--muted"), line = () => cssVar("--border"), axis = {ticks: {color: muted}, grid: {color: line}, border: {color: line}};
     new Chart(c, {type: chart, data: {labels: data.rows.map(r=>r[xi]),
-      datasets: [{label: cols[yi], data: data.rows.map(r=>r[yi])}]},
-      options: {responsive: true, plugins: {legend: {display: chart === "pie"}}}});
+      datasets: [{label: cols[yi], data: data.rows.map(r=>r[yi]), ...(chart === "pie" ? {borderColor: () => cssVar("--card")} : {})}]},
+      options: {responsive: true, scales: chart === "pie" ? {} : {x: axis, y: axis},
+                plugins: {legend: {display: chart === "pie", labels: {color: muted}}}}});
   }
   if (data.truncated) el.insertAdjacentHTML("beforeend", '<div class="muted">Showing first rows only (row limit reached).</div>');
 }

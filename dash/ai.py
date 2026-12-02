@@ -135,7 +135,7 @@ def _redact(obj):
 
 # ---------------------------------------------------------------- context for Claude
 def _columns(schema, table):
-    key = f"sd:cols:{schema}:{table}"
+    key = f"sd:cols:{schema}:{runner.schema_version(schema)}:{table}"
     if (cols := cache.get(key)) is None:
         cols = [{"name": n, "type": t} for n, t in runner._meta(
             "SELECT column_name, column_type FROM information_schema.columns "

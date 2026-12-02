@@ -46,9 +46,7 @@ def _walk_v2(node, nodes, parent=None):
              "table": node.get("table_name"), "schema": node.get("schema_name"),
              "alias": node.get("alias"), "index": node.get("index_name"),
              "filter_cols": [], "inner_of_loop": False, "blocking": access in BLOCKING,
-             # hash join with no equality between the two sides = every row paired with every row
-             "no_condition": node.get("join_algorithm") == "hash" and len(children) == 2
-                             and not node.get("hash_condition")}
+             "no_condition": False}
     if parent is not None and parent.get("access_type") == "filter":
         entry["filter_cols"] = parent.get("filter_columns", [])
     nodes.append(entry)
@@ -66,6 +64,9 @@ def _walk_v2(node, nodes, parent=None):
         examined = e_o + max(p_o, 1) * e_i            # inner side runs once per outer row
     elif node.get("join_algorithm") == "hash":
         examined = sum(e for e, _ in results) + rows  # build + probe + every combination it emits
+        # no equality between two many-row sides = every row paired with every row
+        entry["no_condition"] = (len(results) == 2 and not node.get("hash_condition")
+                                 and min(p for _, p in results) >= 100)
     else:
         examined = sum(e for e, _ in results)
     produced = rows or results[-1][1]
@@ -186,7 +187,11 @@ def _text_findings(sql, masked):
 def analyze(sql, database=None):
     """Health check for one statement. Cached per SQL+database fingerprint."""
     fp = fingerprint(database, sql)
-    key = f"sd:analysis:v{ANALYZER_VERSION}:{fp}"
+    try:
+        ver = runner.schema_version(database) if database else "-"   # new index / ↻ -> fresh check
+    except runner.QueryError:
+        ver = "-"                       # MySQL unreachable: _analyze() reports it as "Can't check"
+    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{fp}"
     result = cache.get(key)
     if result is None:
         result = _analyze(sql, database)

@@ -1,7 +1,9 @@
 """Runs read-only SQL against the target MySQL."""
 import datetime
 import decimal
+import hashlib
 import re
+import time
 
 import pymysql
 from django.conf import settings
@@ -154,10 +156,14 @@ def list_databases(refresh=False):
 
 
 def schema_version(database, refresh=False):
-    """Cheap fingerprint of a database's tables and columns: a changed value means a table or
-    column was created, dropped or renamed. Checked at most every SCHEMA_CHECK_SECONDS."""
-    key = f"sd:schema-ver:{database}"
-    if not refresh and (ver := cache.get(key)) is not None:
+    """Short fingerprint of a database's tables, columns and indexes. It changes when one is
+    created, dropped or renamed, and on every manual refresh (↻). Every per-database cache
+    (schema, table facts, column types, health checks) has it in its key, so they all renew
+    together. Checked against MySQL at most every SCHEMA_CHECK_SECONDS."""
+    key, nonce_key = f"sd:schema-ver:{database}", f"sd:schema-nonce:{database}"
+    if refresh:
+        cache.set(nonce_key, time.time_ns(), None)
+    elif (ver := cache.get(key)) is not None:
         return ver
     row = _meta(
         "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s),"
@@ -165,10 +171,13 @@ def schema_version(database, refresh=False):
         " (SELECT MAX(create_time) FROM information_schema.tables WHERE table_schema = %s),"
         " (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = %s),"
         " (SELECT SUM(CRC32(CONCAT(table_name, '.', column_name))) FROM information_schema.columns"
-        "  WHERE table_schema = %s)",
-        (database,) * 5,
+        "  WHERE table_schema = %s),"
+        " (SELECT SUM(CRC32(CONCAT(table_name, '.', index_name, '.', column_name, '.', seq_in_index)))"
+        "  FROM information_schema.statistics WHERE table_schema = %s)",
+        (database,) * 6,
     )[0]
-    ver = "|".join(str(v) for v in row)
+    raw = "|".join(str(v) for v in row) + f"|{cache.get(nonce_key, 0)}"
+    ver = hashlib.sha1(raw.encode()).hexdigest()[:12]
     cache.set(key, ver, settings.SCHEMA_CHECK_SECONDS)
     return ver
 
@@ -189,8 +198,6 @@ def schema(database, refresh=False):
     for table, column in rows:
         out.setdefault(table, []).append(column)
     cache.set(key, {"ver": ver, "tables": out}, settings.SCHEMA_CACHE_SECONDS)
-    if refresh:   # a manual refresh also drops per-table caches (row counts, indexes, column types)
-        cache.delete_many([f"sd:{kind}:{database}:{t}" for t in out for kind in ("facts", "cols")])
     return out
 
 
@@ -260,8 +267,8 @@ def explain(sql, database=None, timeout_ms=5000):
 
 
 def table_facts(database, table):
-    """Row estimate, size and indexes for one table (cached like the schema)."""
-    key = f"sd:facts:{database}:{table}"
+    """Row estimate, size and indexes for one table (cached until the schema version changes)."""
+    key = f"sd:facts:{database}:{schema_version(database)}:{table}"
     if (facts := cache.get(key)) is not None:
         return facts
     info = _meta("SELECT table_rows, data_length + index_length FROM information_schema.tables "

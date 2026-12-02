@@ -652,3 +652,55 @@ class SchemaFreshnessTests(TestCase):
             state["ver"], state["tables"] = ("2", "222"), state["tables"] + [("dummy_100k", "id")]
             self.assertIn("dummy_100k", runner.schema("cq"))
             self.assertEqual(state["full_reads"], 2)
+
+
+@override_settings(CACHES=LOCMEM)
+class CacheVersionTests(TestCase):
+    """↻ or a schema/index change must invalidate health checks and table facts, not just the table list."""
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def test_health_check_recomputed_after_refresh_or_schema_change(self):
+        from . import analyzer, runner
+        sql = "SELECT name FROM queue_student WHERE status = 'done'"
+        meta = {"row": ("17", "1", "t", "40", "2", "3")}
+        calls = {"explain": 0}
+
+        def fake_meta(q, params=()):
+            if "CRC32" in q:
+                return [meta["row"]]
+            return [("queue_student", "id")]
+
+        def fake_explain(s, db):
+            calls["explain"] += 1
+            return _fixture("explain_v2_join_lookup"), s
+
+        facts = {"table": "queue_student", "rows": 17, "size_mb": 1.0, "indexes": []}
+        with patch.object(runner, "_meta", side_effect=fake_meta), \
+             patch.object(runner, "explain", side_effect=fake_explain), \
+             patch.object(runner, "table_facts", return_value=facts):
+            analyzer.analyze(sql, "counselqueue"); analyzer.analyze(sql, "counselqueue")
+            self.assertEqual(calls["explain"], 1, "same schema -> cached")
+            runner.schema("counselqueue", refresh=True)                     # the ↻ button
+            analyzer.analyze(sql, "counselqueue")
+            self.assertEqual(calls["explain"], 2, "↻ -> fresh health check")
+            from django.core.cache import cache
+            meta["row"] = ("17", "1", "t", "40", "2", "999")                # someone added an index
+            cache.delete("sd:schema-ver:counselqueue")                      # = SCHEMA_CHECK_SECONDS passed
+            analyzer.analyze(sql, "counselqueue")
+            self.assertEqual(calls["explain"], 3, "index change -> fresh health check")
+
+    def test_one_row_side_is_not_called_a_cross_join(self):
+        from .analyzer import parse_plan
+        big = {"operation": "Table scan on b", "access_type": "table", "table_name": "big",
+               "estimated_rows": 5_000_000.0}
+        one = {"operation": "Table scan on s", "access_type": "table", "table_name": "<derived2>",
+               "estimated_rows": 1.0}
+        join = {"operation": "Inner hash join (no condition)", "access_type": "join", "join_algorithm": "hash",
+                "hash_condition": [], "estimated_rows": 5_000_000.0, "inputs": [big, one]}
+        nodes = parse_plan({"query_plan": join})["nodes"]
+        self.assertFalse(any(n["no_condition"] for n in nodes))
+        both = dict(join, inputs=[big, dict(big, estimated_rows=5000.0)], estimated_rows=2.5e10)
+        self.assertTrue(any(n["no_condition"] for n in parse_plan({"query_plan": both})["nodes"]))
