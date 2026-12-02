@@ -2,53 +2,63 @@
 {% block title %}{{ board.name }}{% endblock %}
 {% block head %}
 <style>
-.bhead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px}
-.bhead h2{margin:0;font-size:22px}.bhead .desc{color:var(--muted);margin-top:2px}
-.bhead .tools{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-a.btn,button.btn2{display:inline-block;padding:7px 12px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--text);font:inherit;cursor:pointer}
-a.btn:hover,button.btn2:hover{border-color:var(--accent);color:var(--accent)}
-a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--card)}
-.board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px}
+.board{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:24px}
 .w-2{grid-column:span 2}.w-3{grid-column:span 3}.w-4{grid-column:span 4}.w-6{grid-column:span 6}
-@media(max-width:1000px){.w-2{grid-column:span 3}.w-4{grid-column:span 6}}
+@media(max-width:1100px){.w-2{grid-column:span 3}.w-4{grid-column:span 6}}
 @media(max-width:700px){.board>*{grid-column:span 6}}
-.widget{display:flex;flex-direction:column;min-height:180px}
-.widget .out{flex:1;overflow:auto;max-height:420px}
-.widget .num{font-size:42px;font-weight:700;padding:10px 0}
-.widget .tools{display:flex;gap:6px;align-items:center;white-space:nowrap}
-.widget .tools a{color:var(--muted)}.widget .tools a:hover{color:var(--accent)}
-.widget.pending{border-style:dashed}
-.handle{cursor:grab;color:var(--muted);user-select:none;padding:0 4px}
-.widget.dragging{opacity:.4}.widget.drop{outline:2px dashed var(--accent);outline-offset:3px}
-.editbar{display:grid;grid-template-columns:2fr 1fr;gap:16px;margin-bottom:16px}
+.widget{container-type:inline-size;display:flex;flex-direction:column;min-height:200px;padding:20px 22px 22px;transition:box-shadow .3s var(--ease)}
+.widget:hover{box-shadow:var(--shadow-md)}
+.widget h3{flex-wrap:wrap;align-items:flex-start;row-gap:6px;margin-bottom:16px}
+.widget h3>span:first-child{flex:1 1 14em;display:flex;align-items:baseline;gap:6px;min-width:0}
+.widget .tools{margin-left:auto}
+@container (max-width:460px){.widget h3{flex-direction:column;align-items:flex-start;justify-content:flex-start}.widget h3>span:first-child{flex:none}.widget .tools{margin-left:0}}
+
+.widget .dl summary{color:var(--muted);padding:3px 6px;margin:0}.widget .dl summary .lbl{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+.widget .dl summary:hover{color:var(--text)}
+.widget .out{flex:1;overflow:auto;max-height:440px;display:flex;flex-direction:column}
+.widget .out>*{flex:none}
+.widget .out>.num{margin:auto 0;padding-bottom:24px;font-size:72px}
+.widget .num{padding:6px 0 4px}
+.widget .tools{display:flex;gap:4px;align-items:center;white-space:nowrap;font:400 12.5px var(--sans);color:var(--faint)}
+.widget .tools a{color:var(--muted);display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;transition:background-color .15s,color .15s}
+.widget .tools a:hover{color:var(--text);background:var(--sunken);text-decoration:none}
+.widget h3 .tools .ic{width:15px;height:15px}
+.widget .age{font-variant-numeric:tabular-nums;margin-right:4px}
+.widget.pending{border-style:dashed;background:var(--sunken)}
+.handle{cursor:grab;color:var(--faint);user-select:none;padding:0 4px 0 0}
+.widget:hover .handle{color:var(--text)}.widget.dragging{opacity:.4}.widget.drop{outline:2px dashed var(--accent);outline-offset:4px}
+.editbar{display:grid;grid-template-columns:2fr 1fr;gap:20px;margin-bottom:22px}
 @media(max-width:900px){.editbar{grid-template-columns:1fr}}
-.frow{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end}
-.wset{margin-top:8px;padding-top:8px;border-top:1px dashed var(--border)}
-.wset summary{cursor:pointer;color:var(--accent);font-size:13px}
-.wact{display:flex;gap:6px;align-items:center;margin-top:8px;flex-wrap:wrap}
-.danger{color:var(--bad)!important;border-color:var(--border)}
-.empty{padding:30px;text-align:center;color:var(--muted)}
+
+.frow{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;align-items:end}
+.frow label,.editbar label{margin-top:8px}
+.wset{margin-top:16px;padding-top:14px;border-top:1px solid var(--border)}
+.wset summary{cursor:pointer;color:var(--link);font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;margin-bottom:6px}
+.wact{display:flex;gap:6px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.wact .btn2{height:30px;padding:0 10px}
+button.danger{color:var(--bad)}button.danger:hover{background:var(--bad-bg);border-color:var(--bad)}
+.empty{padding:40px 24px;text-align:center;color:var(--muted);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px}
+.empty .ic{width:22px;height:22px;color:var(--warn)}
 </style>
 {% endblock %}
 {% block content %}
-<div class="bhead">
+<div class="ph">
   <div>
-    <h2>{{ board.name }}
+    <h1>{{ board.name }}
       {% if board.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft" title="Only you can see this dashboard">Draft · only you</span>{% endif %}
-    </h2>
-    {% if board.description %}<div class="desc">{{ board.description }}</div>{% endif %}
-    <div class="muted">by {{ board.owner.username|default:"—" }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
+    </h1>
+    <div class="meta">{% if board.description %}{{ board.description }} · {% endif %}by {{ board.owner.username|default:"—" }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
   </div>
-  <div class="tools">
-    {% if widgets %}<button type="button" class="btn2" id="refreshAll" title="Run every widget's query again">↻ Refresh all</button>{% endif %}
+  <div class="acts">
+    {% if widgets %}<button type="button" class="btn2" id="refreshAll" title="Run every widget's query again"><svg class="ic"><use href="#i-refresh"/></svg> Refresh all</button>{% endif %}
     {% if can_edit %}
-      {% if editing %}<a class="btn primary" href="{% url 'board' board.pk %}">✓ Done editing</a>
-      {% else %}<a class="btn" href="?edit=1">✎ Edit</a>{% endif %}
       <form method="post" action="{% url 'board_publish' board.pk %}" style="margin:0">{% csrf_token %}
         <input type="hidden" name="editing" value="{{ editing|yesno:'1,0' }}">
         {% if board.published %}<button class="btn2" name="published" value="0" title="Hide from everyone but you">Unpublish</button>
-        {% else %}<button name="published" value="1" title="Let everyone open this dashboard">Publish</button>{% endif %}
+        {% else %}<button class="btn2" name="published" value="1" title="Let everyone open this dashboard">Publish</button>{% endif %}
       </form>
+      {% if editing %}<a class="btn primary" href="{% url 'board' board.pk %}"><svg class="ic"><use href="#i-check"/></svg> Done editing</a>
+      {% else %}<a class="btn primary" href="?edit=1"><svg class="ic"><use href="#i-edit"/></svg> Edit dashboard</a>{% endif %}
     {% endif %}
   </div>
 </div>
@@ -56,7 +66,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
 {% if editing %}
 <div class="editbar">
   <div class="card">
-    <h3><span>＋ Add a widget</span></h3>
+    <h3><span>Add a widget</span></h3>
     {% if addable %}
     <form method="post" action="{% url 'widget_add' board.pk %}" class="frow">{% csrf_token %}
       <div style="grid-column:span 2"><label>Saved query</label>
@@ -92,25 +102,25 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
 </div>
 {% endif %}
 
-<div class="board" id="board">
+<div class="board stagger" id="board">
 {% for w, ok, wf in widgets %}
   <div class="card widget w-{{ w.width }}{% if not ok %} pending{% endif %}" id="w{{ w.pk }}" data-id="{{ w.pk }}"{% if w.query.heavy %} data-heavy="1"{% endif %}>
     <h3>
-      <span>{% if editing %}<span class="handle" title="Drag to move">⠿</span>{% endif %}{{ w.display_title }}</span>
+      <span>{% if editing %}<span class="handle" title="Drag to move" aria-label="Drag to move"><svg class="ic"><use href="#i-grip"/></svg></span>{% endif %}{{ w.display_title }}</span>
       <span class="tools muted">
-        {% if ok %}<span class="age"></span> · <a href="#" class="refresh" title="Run again now">↻</a> · {% if can_download %}<span class="dlw" data-url="{% url 'download_saved' w.query_id %}"></span> · {% endif %}{% endif %}
-        <a href="{% url 'edit' w.query_id %}" title="Open the query">query ↗</a>
+        {% if ok %}<span class="age"></span><a href="#" class="refresh" title="Run again now" aria-label="Refresh widget"><svg class="ic"><use href="#i-refresh"/></svg></a>{% if can_download %}<span class="dlw" data-url="{% url 'download_saved' w.query_id %}"></span>{% endif %}{% endif %}
+        <a href="{% url 'edit' w.query_id %}" title="Open the query" aria-label="Open the query"><svg class="ic"><use href="#i-ext"/></svg></a>
       </span>
     </h3>
     {% if ok %}
-      <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}"><span class="muted">Loading…</span></div>
+      <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}"><span class="muted loading">Loading…</span></div>
     {% else %}
-      <div class="out empty">⏳ Heavy query ({{ w.query.health_label }}) — waiting for approval.<br>
+      <div class="out empty"><svg class="ic"><use href="#i-clock"/></svg> Heavy query ({{ w.query.health_label }}) — waiting for approval.<br>
         It shows results once an approver approves “{{ w.query.name }}”.{% if w.query.status == "pending" %} (Approval requested.){% endif %}</div>
     {% endif %}
     {% if editing %}
     <details class="wset"{% if wf.errors %} open{% endif %}>
-      <summary>⚙ Widget settings</summary>
+      <summary><svg class="ic"><use href="#i-gear"/></svg> Widget settings</summary>
       <form method="post" action="{% url 'widget_update' board.pk w.pk %}">{% csrf_token %}
         <div class="frow">
           <div><label>Title</label>{{ wf.title }}</div>
@@ -123,8 +133,8 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       </form>
     </details>
     <div class="wact">
-      <button type="button" class="btn2 move" data-dir="-1" title="Move earlier">◀</button>
-      <button type="button" class="btn2 move" data-dir="1" title="Move later">▶</button>
+      <button type="button" class="btn2 move" data-dir="-1" title="Move earlier" aria-label="Move earlier"><svg class="ic"><use href="#i-left"/></svg></button>
+      <button type="button" class="btn2 move" data-dir="1" title="Move later" aria-label="Move later"><svg class="ic"><use href="#i-right"/></svg></button>
       <form method="post" action="{% url 'widget_remove' board.pk w.pk %}" style="margin:0" onsubmit="return confirm('Remove this widget? The query is kept.')">{% csrf_token %}
         <button class="btn2 danger">Remove</button>
       </form>
@@ -152,19 +162,19 @@ const EDITING = {{ editing|yesno:"true,false" }};
 function columnNote(el, d) {
   if (!EDITING || d.error || !d.columns) return;
   const missing = [el.dataset.x, el.dataset.y].filter(c => c && !d.columns.includes(c));
-  if (missing.length) el.insertAdjacentHTML("afterbegin", `<div class="err">Column ${missing.map(c => "“" + esc(c) + "”").join(", ")} isn't in the result — fix it in ⚙ Widget settings.</div>`);
+  if (missing.length) el.insertAdjacentHTML("afterbegin", `<div class="err">Column ${missing.map(c => "“" + esc(c) + "”").join(", ")} isn't in the result — fix it in Widget settings.</div>`);
 }
 function load(card, refresh) {
   const el = card.querySelector(".out[data-url]"), age = card.querySelector(".age");
   if (!el) return Promise.resolve();
-  age.textContent = "loading…";
+  age.textContent = "Refreshing…";
   return fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json()).then(d => {
     if (d.needs_approval) {                      // became heavy since the page was built
       card.classList.add("pending");
-      el.innerHTML = `<div class="empty">⏳ ${esc(d.error)}</div>`; age.textContent = ""; return;
+      el.innerHTML = `<div class="empty">${ico("clock")} ${esc(d.error)}</div>`; age.textContent = ""; return;
     }
     render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10,
-      downloadHint: LIM.download.length ? "<li>Use <b>⬇ Download</b> on this widget to get every row.</li>" : ""});
+      downloadHint: LIM.download.length ? "<li>Use <b>Download</b> on this widget to get every row.</li>" : ""});
     columnNote(el, d);
     age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
   }).catch(e => { render(el, {error: "Couldn't load: " + String(e)}); age.textContent = ""; });
@@ -196,12 +206,12 @@ if (all) all.onclick = async () => {
 };
 {% if board.auto_refresh %}
 // Uses the shared result cache, so many open tabs don't multiply the load on MySQL.
-// Heavy (approved) widgets are skipped: they refresh only with a manual ↻.
+// Heavy (approved) widgets are skipped: they refresh only with a manual refresh.
 setInterval(() => { if (!document.hidden) loadMany(cards().filter(c => !c.dataset.heavy), false); }, {{ board.auto_refresh }} * 1000);
 {% endif %}
 
 {% if editing %}
-// ---- reorder: ◀ ▶ buttons, or drag by the ⠿ handle. Order is saved right away.
+// ---- reorder: move buttons, or drag by the grip handle. Order is saved right away.
 const boardEl = document.getElementById("board");
 function saveOrder() {
   return fetch("{% url 'board_reorder' board.pk %}", {method: "POST",

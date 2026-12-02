@@ -1,17 +1,21 @@
 <div class="tabs">
+  <span class="seg" role="group" aria-label="Show">
   {% for key, label in scopes %}
-    <a href="?scope={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if status %}&status={{ status }}{% endif %}" class="{% if scope == key %}on{% endif %}">{{ label }}</a>
+    <a href="?scope={{ key }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if status %}&status={{ status }}{% endif %}" class="{% if scope == key %}on{% endif %}"{% if scope == key %} aria-current="true"{% endif %}>{{ label }}</a>
   {% endfor %}
+  </span>
   {% if show_status %}
-    <span class="muted" style="margin-left:8px">Status:</span>
+    <span class="lbl">Status</span>
+    <span class="seg" role="group" aria-label="Status">
     {% for key, label in status_opts %}
-      <a href="?scope={{ scope }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if key %}&status={{ key }}{% endif %}" class="{% if status == key %}on{% endif %}">{{ label }}</a>
+      <a href="?scope={{ scope }}{% if search %}&q={{ search|urlencode }}{% endif %}{% if key %}&status={{ key }}{% endif %}" class="{% if status == key %}on{% endif %}"{% if status == key %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
+    </span>
   {% endif %}
-  <form method="get">
+  <form method="get" role="search">
     <input type="hidden" name="scope" value="{{ scope }}">
     {% if status %}<input type="hidden" name="status" value="{{ status }}">{% endif %}
-    <input name="q" value="{{ search }}" placeholder="{{ placeholder }}">
+    <input name="q" value="{{ search }}" placeholder="{{ placeholder }}" aria-label="{{ placeholder }}">
     <button>Search</button>
   </form>
 </div>

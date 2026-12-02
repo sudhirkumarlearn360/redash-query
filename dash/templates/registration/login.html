@@ -1,14 +1,29 @@
 {% extends "dash/base.html" %}
 {% block title %}Log in{% endblock %}
+{% block head %}
+<style>
+.anon main{max-width:none;padding:0;min-height:100vh;display:grid;place-items:center;background:var(--bg)}
+.login{width:min(400px,calc(100vw - 32px));padding:36px 32px 30px;border-radius:20px;box-shadow:var(--shadow-md);background:var(--card)}
+.login .brand{display:flex;align-items:center;gap:10px;font:700 18px/1 var(--display);letter-spacing:-.02em;margin-bottom:28px}
+.login .brand svg{width:30px;height:30px}
+.login h1{font-size:28px;margin:0 0 6px}
+.login .lead{color:var(--muted);margin:0 0 22px}
+.login .f{margin-bottom:14px}
+.login button{width:100%;height:44px;margin-top:10px;font-size:14px;border-radius:12px}
+.login .note{margin-top:18px;color:var(--faint);font-size:12.5px;text-align:center}
+</style>
+{% endblock %}
 {% block content %}
-<form method="post" class="card" style="max-width:360px;margin:40px auto">
+<form method="post" class="card login">
   {% csrf_token %}
-  <h3><span>Log in to Simple Dash</span></h3>
+  <div class="brand"><svg viewBox="0 0 28 28" aria-hidden="true"><rect width="28" height="28" rx="7" fill="var(--accent)"/><rect x="6" y="15" width="4" height="7" rx="1" fill="#fff"/><rect x="12" y="10" width="4" height="12" rx="1" fill="#fff"/><rect x="18" y="6" width="4" height="16" rx="1" fill="#fff"/></svg>Simple Dash</div>
+  <h1>Log in</h1>
+  <p class="lead">Dashboards and saved queries for your team.</p>
   {% if form.errors %}<div class="flash error">Wrong username or password.</div>{% endif %}
-  <label for="id_username">Username</label>{{ form.username }}
-  <p></p>
-  <label for="id_password">Password</label>{{ form.password }}
+  <div class="f"><label for="id_username">Username</label>{{ form.username }}</div>
+  <div class="f"><label for="id_password">Password</label>{{ form.password }}</div>
   <input type="hidden" name="next" value="{{ next }}">
-  <p></p><button type="submit" style="width:100%">Log in</button>
+  <button type="submit">Log in</button>
+  <div class="note">Read-only access to the reporting database. Every run is logged.</div>
 </form>
 {% endblock %}

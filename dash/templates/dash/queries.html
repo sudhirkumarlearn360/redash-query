@@ -1,25 +1,26 @@
 {% extends "dash/base.html" %}
 {% block title %}Queries{% endblock %}
+{% block head %}<style>.qname{font-weight:600;color:var(--text)}.qname:hover{color:var(--link)}</style>{% endblock %}
 {% block content %}
-<h2 style="margin:0 0 12px">Saved queries</h2>
+<div class="ph"><div><h1>Saved queries</h1><div class="meta">Every saved SQL query, its approval state and where it is used.</div></div>{% if perms.dash.run_adhoc %}<div class="acts"><a class="btn primary" href="{% url 'new' %}"><svg class="ic"><use href="#i-plus"/></svg>New query</a></div>{% endif %}</div>
 {% include "dash/_tabs.html" with placeholder="Search name or SQL…" show_status=True status_opts=status_opts %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>Name</th><th>Approval</th><th>Owner</th><th>Database</th><th>Chart</th><th>Dashboards</th><th>Updated</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Approval</th><th>Owner</th><th>Database</th><th>Chart</th><th class="r">Dashboards</th><th>Updated</th><th></th></tr></thead>
     <tbody>
     {% for q in page %}
       <tr>
-        <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
+        <td class="grow"><a href="{% url 'edit' q.pk %}" class="qname">{{ q.name }}</a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
         <td class="nw">{% with st=q.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ q.health_label }}{% if st.0 == 'approved' and q.approved_by %} · approved by {{ q.approved_by.username }}{% endif %}">{{ st.1 }}</span>{% endwith %}</td>
         <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner.username|default:"—" }}{% endif %}</td>
-        <td class="nw">{{ q.database|default:"—" }}</td>
+        <td class="nw cap" title="{{ q.database }}">{{ q.database|default:"—" }}</td>
         <td class="nw">{{ q.get_chart_display }}</td>
-        <td class="nw">{{ q.n_boards|default:"—" }}</td>
+        <td class="nw r">{{ q.n_boards|default:"—" }}</td>
         <td class="nw" title="{{ q.updated }}">{{ q.updated|timesince }} ago</td>
         <td class="nw"><a href="{% url 'edit' q.pk %}">Open</a></td>
       </tr>
     {% empty %}
-      <tr><td colspan="8" class="muted">No queries here.</td></tr>
+      <tr><td colspan="8"><div class="empty-state"><b>No queries here</b><span>Try another filter, or write a new query.</span></div></td></tr>
     {% endfor %}
     </tbody>
   </table>

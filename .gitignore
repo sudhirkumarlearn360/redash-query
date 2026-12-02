@@ -4,3 +4,11 @@
 app.sqlite3
 __pycache__/
 *.pyc
+venv/
+.DS_Store
+# Impeccable scratch (screenshots, decision sketches, local cache); design.json and surfaces/ are kept
+.impeccable/review/
+.impeccable/mocks/
+.impeccable/questions/
+.impeccable/decision-payload.json
+.impeccable/hook.cache.json

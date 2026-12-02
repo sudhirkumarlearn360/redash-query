@@ -1,28 +1,28 @@
 {% extends "dash/base.html" %}
 {% block title %}Downloads{% endblock %}
 {% block content %}
-<h2 style="margin:0 0 12px">History</h2>
-<div class="tabs" style="margin-bottom:8px"><a href="{% url 'history' %}">Runs</a><a href="{% url 'download_history' %}" class="on">Downloads</a></div>
+<div class="ph"><div><h1>History</h1><div class="meta">Every download: format, rows, size and whether it arrived whole.</div></div></div>
+<div class="tabs"><span class="seg"><a href="{% url 'history' %}">Runs</a><a href="{% url 'download_history' %}" class="on" aria-current="page">Downloads</a></span></div>
 {% include "dash/_tabs.html" with placeholder="Search SQL or query name…" show_status=True status_opts=status_opts %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>When</th><th>User</th><th>Format</th><th>Query / SQL</th><th>Result</th><th>Size</th><th>Time</th></tr></thead>
+    <thead><tr><th>When</th><th>User</th><th>Format</th><th>Query / SQL</th><th>Result</th><th class="r">Size</th><th class="r">Time</th></tr></thead>
     <tbody>
     {% for d in page %}
       <tr>
         <td class="nw" title="{{ d.created }}">{{ d.created|timesince }} ago</td>
         <td class="nw">{% if d.user == request.user %}<b>me</b>{% else %}{{ d.user.username|default:"—" }}{% endif %}</td>
         <td class="nw">{{ d.fmt|upper }}</td>
-        <td>
+        <td class="grow">
           {% if d.query %}<a href="{% url 'edit' d.query.pk %}" class="muted">{{ d.query.name }}</a>{% endif %}
           <div class="sql" title="Click to expand">{{ d.sql }}</div>
         </td>
-        <td class="nw">{% if d.ok %}<span class="ok">✓ {{ d.rows }} rows</span>{% else %}<span class="bad" title="{{ d.error }}">✗ {{ d.error|truncatechars:60 }}</span>{% endif %}</td>
-        <td class="nw">{% if d.ok %}{{ d.bytes|filesizeformat }}{% else %}—{% endif %}</td>
-        <td class="nw">{{ d.duration_ms }} ms</td>
+        <td class="nw">{% if d.ok %}<span class="ok"><svg class="ic"><use href="#i-check"/></svg> {{ d.rows }} rows</span>{% else %}<span class="bad" title="{{ d.error }}"><svg class="ic"><use href="#i-x"/></svg> {{ d.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw r">{% if d.ok %}{{ d.bytes|filesizeformat }}{% else %}—{% endif %}</td>
+        <td class="nw r">{{ d.duration_ms }} ms</td>
       </tr>
     {% empty %}
-      <tr><td colspan="7" class="muted">No downloads yet.</td></tr>
+      <tr><td colspan="7"><div class="empty-state"><b>No downloads yet</b><span>Files downloaded from queries and dashboards are logged here.</span></div></td></tr>
     {% endfor %}
     </tbody>
   </table>

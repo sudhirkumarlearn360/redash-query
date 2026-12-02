@@ -1,9 +1,10 @@
 {% extends "dash/base.html" %}
 {% block title %}Approvals{% endblock %}
 {% block content %}
-<h2 style="margin:0 0 12px">Waiting for approval</h2>
+<div class="ph"><div><h1>Approvals</h1><div class="meta">Heavy queries need a second person to approve the exact SQL before anyone can run it.</div></div><div class="acts"><span class="st st-{% if pending %}pending{% else %}approved{% endif %}">{{ pending|length }} waiting</span></div></div>
+<h2 class="sect-title" style="margin-top:0">Waiting for approval</h2>
 {% for q in pending %}
-  <div class="card" style="margin-bottom:12px">
+  <div class="card" style="margin-bottom:16px">
     <h3><span><a href="{% url 'edit' q.pk %}">{{ q.name }}</a></span>
       <span class="muted">by {{ q.owner.username|default:"—" }} · {{ q.database|default:"no database" }} · {{ q.updated|timesince }} ago</span></h3>
     <pre class="sql open" style="margin:0 0 10px">{{ q.sql }}</pre>
@@ -13,8 +14,8 @@
       {% for f in q.health.findings %}<div>• <b>{{ f.title }}</b>: {{ f.tip }}</div>{% endfor %}
     </div>
     {% if q.ai %}
-      <div class="muted" style="margin-bottom:8px;border-left:3px solid var(--ai);padding-left:8px">
-        <b>✨ AI notes</b> <i>(advisory, can be wrong; written from the submitted SQL, so check it yourself)</i>: {{ q.ai.summary }}
+      <div class="muted" style="margin-bottom:10px;background:color-mix(in srgb,var(--ai) 8%,var(--card));border:1px solid color-mix(in srgb,var(--ai) 30%,var(--border));border-radius:8px;padding:10px 12px">
+        <b><svg class="ic"><use href="#i-sparkle"/></svg> AI notes</b> <i>(advisory, can be wrong; written from the submitted SQL, so check it yourself)</i>: {{ q.ai.summary }}
         {% for p in q.ai.problems %}<div>• <b>{{ p.title }}</b>: {{ p.detail }}</div>{% endfor %}
         {% if q.ai.suggested_sql %}<div>Suggested rewrite:</div><pre style="white-space:pre-wrap;margin:4px 0">{{ q.ai.suggested_sql }}</pre>{% endif %}
       </div>
@@ -25,17 +26,17 @@
       <form method="post" action="{% url 'decide' q.pk %}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
         {% csrf_token %}<input type="hidden" name="sql_hash" value="{{ q.fingerprint }}"><input type="hidden" name="next" value="{% url 'approvals' %}">
         <input name="note" placeholder="Note (required to reject)" style="flex:1;min-width:220px">
-        <button name="action" value="approve">✓ Approve</button>
-        <button name="action" value="reject" class="ghost">✗ Reject</button>
+        <button name="action" value="approve"><svg class="ic"><use href="#i-check"/></svg> Approve</button>
+        <button name="action" value="reject" class="ghost"><svg class="ic"><use href="#i-x"/></svg> Reject</button>
         <a href="{% url 'edit' q.pk %}">Open &amp; test</a>
       </form>
     {% endif %}
   </div>
 {% empty %}
-  <div class="card muted">Nothing waiting. 🎉</div>
+  <div class="card empty-state"><b style="color:var(--text);font-size:17px">Nothing waiting</b><span>Heavy queries that need a second pair of eyes will show up here.</span></div>
 {% endfor %}
 
-<h2 style="margin:24px 0 12px">Recent decisions</h2>
+<h2 class="sect-title">Recent decisions</h2>
 <div class="card">
   <table class="list">
     <thead><tr><th>When</th><th>Query</th><th>Decision</th><th>By</th><th>Note</th></tr></thead>
@@ -44,7 +45,7 @@
       <tr><td class="nw">{{ r.created|timesince }} ago</td><td><a href="{% url 'edit' r.query_id %}">{{ r.query.name }}</a></td>
         <td class="nw"><span class="st st-{% if r.action == 'approved' %}approved{% else %}rejected{% endif %}">{{ r.action }}</span></td>
         <td class="nw">{{ r.actor.username|default:"—" }}</td><td>{{ r.note }}</td></tr>
-    {% empty %}<tr><td colspan="5" class="muted">No decisions yet.</td></tr>{% endfor %}
+    {% empty %}<tr><td colspan="5"><div class="empty-state"><span>No decisions yet.</span></div></td></tr>{% endfor %}
     </tbody>
   </table>
 </div>

@@ -1,28 +1,28 @@
 {% extends "dash/base.html" %}
 {% block title %}History{% endblock %}
 {% block content %}
-<h2 style="margin:0 0 12px">History</h2>
-<div class="tabs" style="margin-bottom:8px"><a href="{% url 'history' %}" class="on">Runs</a><a href="{% url 'download_history' %}">Downloads</a></div>
+<div class="ph"><div><h1>History</h1><div class="meta">Every query run from the editor: who ran it, how long it took and what came back.</div></div></div>
+<div class="tabs"><span class="seg"><a href="{% url 'history' %}" class="on" aria-current="page">Runs</a><a href="{% url 'download_history' %}">Downloads</a></span></div>
 {% include "dash/_tabs.html" with placeholder="Search SQL…" show_status=True status_opts=status_opts %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>When</th><th>User</th><th>Database</th><th>SQL</th><th>Result</th><th>Time</th><th></th></tr></thead>
+    <thead><tr><th>When</th><th>User</th><th>Database</th><th>SQL</th><th>Result</th><th class="r">Time</th><th></th></tr></thead>
     <tbody>
     {% for r in page %}
       <tr>
         <td class="nw" title="{{ r.created }}">{{ r.created|timesince }} ago</td>
         <td class="nw">{% if r.user == request.user %}<b>me</b>{% else %}{{ r.user.username|default:"—" }}{% endif %}</td>
         <td class="nw">{{ r.database|default:"—" }}</td>
-        <td>
+        <td class="grow">
           {% if r.query %}<a href="{% url 'edit' r.query.pk %}" class="muted">{{ r.query.name }}</a>{% endif %}
           <div class="sql" title="Click to expand">{{ r.sql }}</div>
         </td>
-        <td class="nw">{% if r.override %}<span class="st st-needs" title="An approver ran this heavy query without approval">override</span> {% endif %}{% if r.ok %}<span class="ok">✓ {{ r.rows }} rows</span>{% else %}<span class="bad" title="{{ r.error }}">✗ {{ r.error|truncatechars:60 }}</span>{% endif %}</td>
-        <td class="nw">{{ r.duration_ms }} ms</td>
+        <td class="nw">{% if r.override %}<span class="st st-needs" title="An approver ran this heavy query without approval">override</span> {% endif %}{% if r.ok %}<span class="ok"><svg class="ic"><use href="#i-check"/></svg> {{ r.rows }} rows</span>{% else %}<span class="bad" title="{{ r.error }}"><svg class="ic"><use href="#i-x"/></svg> {{ r.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw r">{{ r.duration_ms }} ms</td>
         <td class="nw"><a href="{% url 'new' %}?sql={{ r.sql|urlencode }}&db={{ r.database|urlencode }}">Open in editor</a></td>
       </tr>
     {% empty %}
-      <tr><td colspan="7" class="muted">No runs yet. Queries you run in the editor show up here.</td></tr>
+      <tr><td colspan="7"><div class="empty-state"><b>No runs yet</b><span>Queries you run in the editor show up here.</span></div></td></tr>
     {% endfor %}
     </tbody>
   </table>
