@@ -8,12 +8,13 @@ from django.core.cache import cache
 from django.utils import timezone
 from django.core.paginator import Paginator
 from django.db.models import Q
+from django.contrib import messages
 from django.http import HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import runner
-from .models import Query, QueryRun
+from . import approvals, runner
+from .models import Query, QueryReview, QueryRun, fingerprint
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
 
@@ -67,17 +68,26 @@ def schema(request, db):
 
 @login_required
 def dashboard(request):
-    return render(request, "dash/dashboard.html", {"queries": Query.objects.filter(on_dashboard=True)})
+    qs = Query.objects.filter(on_dashboard=True, status=Query.APPROVED).select_related("approved_by")
+    return render(request, "dash/dashboard.html", {"queries": [q for q in qs if q.is_approved]})
 
 
 @login_required
 def query_list(request):
-    scope, qs = _scope(request, Query.objects.select_related("owner"), "owner")
+    scope, qs = _scope(request, Query.objects.select_related("owner", "approved_by"), "owner")
+    if not _is_analyst(request.user):
+        qs = qs.filter(status=Query.APPROVED)          # viewers only see approved work
+    status = request.GET.get("status", "")
+    if status in dict(Query.STATUSES):
+        qs = qs.filter(status=status)
     search = request.GET.get("q", "").strip()
     if search:
         qs = qs.filter(Q(name__icontains=search) | Q(sql__icontains=search))
     page = Paginator(qs.order_by("-updated"), 50).get_page(request.GET.get("page"))
-    return render(request, "dash/queries.html", {"page": page, "scope": scope, "scopes": SCOPES, "search": search})
+    return render(request, "dash/queries.html", {
+        "page": page, "scope": scope, "scopes": SCOPES, "search": search, "status": status,
+        "status_opts": [("", "Any")] + Query.STATUSES,
+    })
 
 
 @login_required
@@ -101,10 +111,22 @@ def can_change(user, query):
     return user.is_staff or query.owner_id == user.id
 
 
+def _is_analyst(user):
+    return user.has_perm("dash.run_adhoc")
+
+
 @login_required
 def edit(request, pk=None):
     obj = get_object_or_404(Query, pk=pk) if pk else None
+    analyst = _is_analyst(request.user)
+    if obj is None and not analyst:
+        return HttpResponseForbidden("You need Analyst rights to write queries.")
+    if obj is not None and not approvals.can_run_saved(request.user, obj) and not can_change(request.user, obj):
+        return HttpResponseForbidden("This query isn't approved yet.")
+    if request.method == "POST" and not analyst:
+        return HttpResponseForbidden("You need Analyst rights to save queries.")
     editable = obj is None or can_change(request.user, obj)
+    old_fp = obj.fingerprint if obj else ""
     initial = {} if obj else {"sql": request.GET.get("sql", ""), "database": request.GET.get("db", "")}
     # Someone else's query: the form saves a new copy owned by the current user.
     form = QueryForm(request.POST or None, instance=obj if editable else None,
@@ -116,8 +138,53 @@ def edit(request, pk=None):
         if not q.owner_id or not editable:
             q.owner = request.user
         q.save()
+        if editable and obj:
+            approvals.on_saved(q, old_fp, request.user)
+        if q.status != Query.APPROVED:
+            messages.info(request, f"Saved “{q.name}”. It appears on the dashboard once it's approved.")
+            return redirect("edit", q.pk)
         return redirect("dashboard")
-    return render(request, "dash/edit.html", {"form": form, "obj": obj, "editable": editable})
+    return render(request, "dash/edit.html", {
+        "form": form, "obj": obj, "editable": editable and analyst, "analyst": analyst,
+        "readonly": not analyst,
+        "can_request": bool(obj and obj.owner_id == request.user.id and obj.status in (Query.DRAFT, Query.REJECTED)),
+        "can_review": bool(obj and approvals.can_approve(request.user, obj)),
+        "reviews": obj.reviews.select_related("actor")[:5] if obj else [],
+    })
+
+
+@login_required
+@require_POST
+def request_approval(request, pk):
+    q = get_object_or_404(Query, pk=pk)
+    try:
+        approvals.request_approval(q, request.user)
+        messages.success(request, "Approval requested. An approver will review it.")
+    except approvals.ApprovalError as e:
+        messages.error(request, str(e))
+    return redirect("edit", pk)
+
+
+@login_required
+@require_POST
+def decide(request, pk):
+    q = get_object_or_404(Query, pk=pk)
+    try:
+        approvals.decide(q, request.user, request.POST.get("action", ""), request.POST.get("note", ""))
+        messages.success(request, f"“{q.name}” is now {q.get_status_display().lower()}.")
+    except approvals.ApprovalError as e:
+        messages.error(request, str(e))
+    return redirect(request.POST.get("next") or "approvals")
+
+
+@login_required
+def approvals_page(request):
+    if not request.user.has_perm("dash.approve_query"):
+        return HttpResponseForbidden("Approvers only.")
+    pending = Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated")
+    recent = QueryReview.objects.filter(action__in=["approved", "rejected", "revoked"]) \
+        .select_related("query", "actor")[:20]
+    return render(request, "dash/approvals.html", {"pending": pending, "recent": recent})
 
 
 @login_required
@@ -133,10 +200,12 @@ def delete(request, pk):
 @login_required
 @require_POST
 def run_adhoc(request):
+    if not _is_analyst(request.user):
+        return JsonResponse({"error": "You need Analyst rights to run SQL in the editor."}, status=403)
     body = json.loads(request.body or "{}")
     sql, db = body.get("sql", ""), body.get("database") or ""
     query_id = body.get("query_id") if Query.objects.filter(pk=body.get("query_id") or 0).exists() else None
-    run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql)
+    run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql, sql_hash=fingerprint(db, sql))
     start = time.monotonic()
     try:
         data = runner.run(sql, db or None)
@@ -154,7 +223,9 @@ def run_adhoc(request):
 def run_saved(request, pk):
     """Dashboard cards: cached per query version, so page loads don't hit MySQL every time."""
     q = get_object_or_404(Query, pk=pk)
-    key = f"sd:result:{q.pk}:{q.updated.timestamp()}"
+    if not approvals.can_run_saved(request.user, q):
+        return JsonResponse({"error": "This query isn't approved yet."}, status=403)
+    key = f"sd:result:{q.pk}:{q.fingerprint}"
     data = None if request.GET.get("refresh") == "1" else cache.get(key)
     if data is None:
         try:

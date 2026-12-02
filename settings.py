@@ -42,6 +42,7 @@ TEMPLATES = [{
         "django.template.context_processors.request",
         "django.contrib.auth.context_processors.auth",
         "django.contrib.messages.context_processors.messages",
+        "dash.context.nav",
     ]},
 }]
 # App's own data (saved queries, history) lives in SQLite; queries run against MySQL below.

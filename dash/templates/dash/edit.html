@@ -50,7 +50,9 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
   <div>
     <form method="post" class="card" id="qform">
       {% csrf_token %}
-      <h3><span>{% if obj %}Edit: {{ obj.name }}{% else %}New query{% endif %}</span></h3>
+      <h3><span>{% if obj %}{% if readonly %}{{ obj.name }}{% else %}Edit: {{ obj.name }}{% endif %}{% else %}New query{% endif %}</span>
+        {% if obj %}<span class="st st-{{ obj.status }}">{{ obj.get_status_display }}{% if obj.status == "approved" and obj.approved_by %} by {{ obj.approved_by.username }}{% endif %}</span>{% endif %}</h3>
+      {% if obj.review_note %}<div class="flash {% if obj.status == 'rejected' %}error{% endif %}">Reviewer note: {{ obj.review_note }}</div>{% endif %}
       {{ form.non_field_errors }}{{ form.database }}
       <label>Name</label>{{ form.name.errors }}{{ form.name }}
       <p></p>
@@ -65,10 +67,30 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       </div>
       <p><label>{{ form.on_dashboard }} Show on dashboard</label></p>
       <button type="button" id="run">▶ Run</button>
-      {% if editable %}<button type="submit">Save</button>
+      {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
+      {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
       <span class="muted">Owned by {{ obj.owner.username|default:"someone else" }}. Saving creates your own copy.</span>{% endif %}
     </form>
+    {% if can_request or can_review %}
+    <div class="card" style="margin-top:12px">
+      <h3><span>Approval</span></h3>
+      {% if can_request %}
+        <form method="post" action="{% url 'request_approval' obj.pk %}">{% csrf_token %}
+          <button>Request approval</button> <span class="muted">An approver (not you) reviews it before it reaches the dashboard. Save your latest changes first.</span>
+        </form>
+      {% endif %}
+      {% if can_review %}
+        <form method="post" action="{% url 'decide' obj.pk %}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{% csrf_token %}
+          <input type="hidden" name="next" value="{% url 'edit' obj.pk %}">
+          <input name="note" placeholder="Note (required to reject or revoke)" style="flex:1;min-width:220px">
+          {% if obj.status == "pending" %}<button name="action" value="approve">✓ Approve</button><button name="action" value="reject" class="ghost">✗ Reject</button>{% endif %}
+          {% if obj.status == "approved" %}<button name="action" value="revoke" class="ghost">Revoke approval</button>{% endif %}
+        </form>
+      {% endif %}
+      {% if reviews %}<div class="muted" style="margin-top:8px">{% for r in reviews %}{{ r.created|timesince }} ago: <b>{{ r.action }}</b>{% if r.actor %} by {{ r.actor.username }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}<br>{% endfor %}</div>{% endif %}
+    </div>
+    {% endif %}
     {% if obj and editable %}
     <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?')" style="margin-top:8px">
       {% csrf_token %}<button class="ghost">Delete</button>
@@ -260,7 +282,9 @@ function rerender() {
 }
 ["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
 
+const READONLY = {{ readonly|yesno:"true,false" }};
 function run() {
+  if (READONLY) return runSaved();
   const out = $("out"), t0 = performance.now(), target = runTarget();
   if (!target || !target.text.trim()) { render(out, {error: "Nothing to run. Write a query, or select one."}); return; }
   // Flash the exact text being executed so it's obvious which statement ran.
@@ -277,6 +301,13 @@ function run() {
     })
     .catch(e => render(out, {error: String(e)}));
 }
+function runSaved() {
+  const out = $("out"); out.innerHTML = '<span class="muted">Running…</span>';
+  fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
+    .then(d => { lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value); })
+    .catch(e => render(out, {error: String(e)}));
+}
+if (READONLY) cm.setOption("readOnly", true);
 $("run").onclick = run;
 $("run").title = `${MOD}+Enter`;
 updateRunLabel();

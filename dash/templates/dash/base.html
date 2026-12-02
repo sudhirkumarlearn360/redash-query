@@ -35,12 +35,23 @@ label{font-size:12px;color:var(--muted)}
 .sql{font-family:ui-monospace,Menlo,monospace;font-size:12px;max-width:560px;max-height:3.6em;overflow:hidden;cursor:pointer}
 .sql.open{max-height:none;white-space:pre-wrap}
 .ok{color:#1f7a45;font-weight:600}.bad{color:var(--bad);font-weight:600}
-.pager{display:flex;gap:12px;margin-top:12px;align-items:center}.errorlist{color:var(--bad);margin:4px 0;padding-left:16px}
+.pager{display:flex;gap:12px;margin-top:12px;align-items:center}
+.badge{display:inline-block;min-width:18px;padding:0 6px;border-radius:999px;background:var(--bad);color:#fff;font-size:11px;text-align:center}
+.flash{padding:10px 14px;border-radius:8px;margin-bottom:12px;background:var(--card);border:1px solid var(--border)}
+.flash.error{border-color:var(--bad);color:var(--bad)}.flash.success{border-color:#1f7a45}
+.st{display:inline-block;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:650;white-space:nowrap}
+.st-approved{background:#d9f0e1;color:#1f7a45}.st-pending{background:#fcebc9;color:#9a5200}
+.st-rejected{background:#fadfdb;color:#b42318}.st-draft{background:var(--bg);color:var(--muted);border:1px solid var(--border)}.errorlist{color:var(--bad);margin:4px 0;padding-left:16px}
 </style>
 </head>
 <body>
-<nav><b>Simple Dash</b><a href="{% url 'dashboard' %}">Dashboard</a><a href="{% url 'queries' %}">Queries</a><a href="{% url 'history' %}">History</a><a href="{% url 'new' %}">+ New query</a><a href="/admin/">Admin</a><span class="muted">{{ request.user.username }}</span></nav>
-<main>{% block content %}{% endblock %}</main>
+<nav><b>Simple Dash</b><a href="{% url 'dashboard' %}">Dashboard</a><a href="{% url 'queries' %}">Queries</a><a href="{% url 'history' %}">History</a>
+  {% if perms.dash.approve_query %}<a href="{% url 'approvals' %}">Approvals{% if pending_approvals %} <span class="badge">{{ pending_approvals }}</span>{% endif %}</a>{% endif %}
+  {% if perms.dash.run_adhoc %}<a href="{% url 'new' %}">+ New query</a>{% endif %}
+  {% if request.user.is_staff %}<a href="/admin/">Admin</a>{% endif %}<span class="muted">{{ request.user.username }}</span></nav>
+<main>
+{% for m in messages %}<div class="flash {{ m.tags }}">{{ m }}</div>{% endfor %}
+{% block content %}{% endblock %}</main>
 <script>
 const CSRF = "{{ csrf_token }}";
 function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}

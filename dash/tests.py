@@ -1,9 +1,9 @@
 import json
 
-from django.contrib.auth.models import User
-from django.test import TestCase
+from django.contrib.auth.models import Group, User
+from django.test import Client, TestCase
 
-from .models import Query, QueryRun
+from .models import Query, QueryRun, fingerprint
 from .runner import QueryError, check_sql
 
 
@@ -11,8 +11,12 @@ class HistoryAndScopeTests(TestCase):
     def setUp(self):
         self.me = User.objects.create_user("me", password="pw")
         self.other = User.objects.create_user("other", password="pw")
+        analysts = Group.objects.get(name="Analysts")
+        self.me.groups.add(analysts)
+        self.other.groups.add(analysts)
         Query.objects.create(name="mine-q", sql="SELECT 1", owner=self.me)
-        Query.objects.create(name="other-q", sql="SELECT 2", owner=self.other)
+        Query.objects.create(name="other-q", sql="SELECT 2", owner=self.other,
+                             status=Query.APPROVED, approved_hash=fingerprint("", "SELECT 2"))
         QueryRun.objects.create(user=self.me, sql="SELECT 'mine-run'")
         QueryRun.objects.create(user=self.other, sql="SELECT 'other-run'", ok=False, error="boom")
         self.client.login(username="me", password="pw")
@@ -148,3 +152,134 @@ class CheckSqlTests(TestCase):
     def test_blocks_multiple_statements(self):
         with self.assertRaises(QueryError):
             check_sql("SELECT 1; DROP TABLE t")
+
+
+class ApprovalTests(TestCase):
+    """Permission matrix + maker-checker workflow."""
+
+    def setUp(self):
+        mk = lambda name, group: User.objects.create_user(name, password="pw") if not group else \
+            self._in(User.objects.create_user(name, password="pw"), group)
+        self.viewer = mk("viewer", "Viewers")
+        self.analyst = mk("analyst", "Analysts")
+        self.approver = mk("approver", "Approvers")
+        self.approver2 = mk("approver2", "Approvers")
+        self.q = Query.objects.create(name="draft-q", sql="SELECT 1", owner=self.analyst)
+
+    def _in(self, user, group):
+        user.groups.add(Group.objects.get(name=group))
+        return user
+
+    def as_(self, user):
+        client = Client()          # one browser per user: no shared cookies/messages
+        client.force_login(user)
+        return client
+
+    def post(self, user, url, data=None):
+        return self.as_(user).post(url, data or {}, HTTP_HOST="localhost")
+
+    def get(self, user, url):
+        return self.as_(user).get(url, HTTP_HOST="localhost")
+
+    def run_sql(self, user):
+        return self.as_(user).post("/api/run/", json.dumps({"sql": "SELECT 1"}),
+                                   content_type="application/json", HTTP_HOST="localhost")
+
+    def test_viewer_cannot_run_editor_sql_or_write(self):
+        self.assertEqual(self.run_sql(self.viewer).status_code, 403)
+        self.assertEqual(self.get(self.viewer, "/query/new/").status_code, 403)
+        self.assertEqual(self.post(self.viewer, "/query/new/", {"name": "x", "sql": "SELECT 1",
+                                                               "chart": "table", "position": 0}).status_code, 403)
+
+    def test_viewer_cannot_see_or_run_drafts(self):
+        self.assertEqual(self.get(self.viewer, f"/query/{self.q.pk}/").status_code, 403)
+        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
+        self.assertNotIn("draft-q", self.get(self.viewer, "/queries/").content.decode())
+
+    def test_full_flow_and_dashboard(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+        self.assertNotIn("draft-q", self.get(self.viewer, "/").content.decode())
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve", "note": "looks fine"})
+        self.q.refresh_from_db()
+        self.assertTrue(self.q.is_approved)
+        self.assertEqual(self.q.approved_by, self.approver)
+        self.assertIn("draft-q", self.get(self.viewer, "/").content.decode())
+        self.assertEqual(self.get(self.viewer, f"/query/{self.q.pk}/").status_code, 200)   # read-only view
+
+    def test_cannot_approve_own_query(self):
+        own = Query.objects.create(name="mine", sql="SELECT 2", owner=self.approver, status=Query.PENDING)
+        self.post(self.approver, f"/query/{own.pk}/decide/", {"action": "approve"})
+        own.refresh_from_db()
+        self.assertEqual(own.status, Query.PENDING)
+
+    def test_analyst_cannot_approve(self):
+        self.q.status = Query.PENDING
+        self.q.save()
+        other = User.objects.create_user("o", password="pw")
+        self._in(other, "Analysts")
+        self.post(other, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+
+    def test_only_owner_requests(self):
+        self.post(self.approver, f"/query/{self.q.pk}/request-approval/")
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.DRAFT)
+
+    def test_reject_needs_note(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "reject"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "reject", "note": "add a LIMIT"})
+        self.q.refresh_from_db()
+        self.assertEqual((self.q.status, self.q.review_note), (Query.REJECTED, "add a LIMIT"))
+
+    def _approve(self):
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+
+    def test_editing_sql_resets_approval(self):
+        self._approve()
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "draft-q", "sql": "SELECT 999",
+                                                       "chart": "table", "position": 0})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.DRAFT)
+        self.assertFalse(self.q.is_approved)
+        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
+
+    def test_renaming_keeps_approval(self):
+        self._approve()
+        self.post(self.analyst, f"/query/{self.q.pk}/", {"name": "renamed", "sql": "SELECT 1",
+                                                       "chart": "bar", "position": 0})
+        self.q.refresh_from_db()
+        self.assertTrue(self.q.is_approved)
+
+    def test_sql_changed_outside_app_is_not_trusted(self):
+        self._approve()
+        Query.objects.filter(pk=self.q.pk).update(sql="SELECT 2")   # e.g. edited via admin/DB
+        self.q.refresh_from_db()
+        self.assertFalse(self.q.is_approved)
+        self.assertEqual(self.get(self.viewer, f"/api/query/{self.q.pk}/").status_code, 403)
+
+    def test_revoke_is_immediate(self):
+        self._approve()
+        self.post(self.approver2, f"/query/{self.q.pk}/decide/", {"action": "revoke", "note": "too heavy"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.DRAFT)
+        self.assertNotIn("draft-q", self.get(self.viewer, "/").content.decode())
+
+    def test_owner_can_run_own_draft(self):
+        self.assertNotEqual(self.get(self.analyst, f"/api/query/{self.q.pk}/").status_code, 403)
+
+    def test_approvals_page_for_approvers_only(self):
+        self.assertEqual(self.get(self.analyst, "/approvals/").status_code, 403)
+        self.assertEqual(self.get(self.approver, "/approvals/").status_code, 200)
+
+    def test_audit_trail(self):
+        self._approve()
+        actions = list(self.q.reviews.order_by("created").values_list("action", flat=True))
+        self.assertEqual(actions, ["requested", "approved"])

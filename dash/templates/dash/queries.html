@@ -2,14 +2,15 @@
 {% block title %}Queries{% endblock %}
 {% block content %}
 <h2 style="margin:0 0 12px">Saved queries</h2>
-{% include "dash/_tabs.html" with placeholder="Search name or SQL…" %}
+{% include "dash/_tabs.html" with placeholder="Search name or SQL…" show_status=True status_opts=status_opts %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>Name</th><th>Owner</th><th>Database</th><th>Chart</th><th>On dashboard</th><th>Updated</th><th></th></tr></thead>
+    <thead><tr><th>Name</th><th>Status</th><th>Owner</th><th>Database</th><th>Chart</th><th>On dashboard</th><th>Updated</th><th></th></tr></thead>
     <tbody>
     {% for q in page %}
       <tr>
         <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
+        <td class="nw"><span class="st st-{{ q.status }}" title="{% if q.approved_by %}by {{ q.approved_by.username }}{% endif %}">{{ q.get_status_display }}</span></td>
         <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner.username|default:"—" }}{% endif %}</td>
         <td class="nw">{{ q.database|default:"—" }}</td>
         <td class="nw">{{ q.get_chart_display }}</td>
@@ -18,7 +19,7 @@
         <td class="nw"><a href="{% url 'edit' q.pk %}">Open</a></td>
       </tr>
     {% empty %}
-      <tr><td colspan="7" class="muted">No queries here.</td></tr>
+      <tr><td colspan="8" class="muted">No queries here.</td></tr>
     {% endfor %}
     </tbody>
   </table>
