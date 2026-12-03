@@ -4,13 +4,14 @@ work MySQL will do, and turn known anti-patterns into plain-language findings wi
 Supports MySQL EXPLAIN JSON format v2 (MySQL 8.3+/9: iterator tree) and v1 (MySQL 5.7/8.0).
 All numbers are MySQL's own estimates, so the result is labelled as an estimate.
 """
+import hashlib
 import re
 
 from django.conf import settings
 from django.core.cache import cache
 
 from . import runner
-from .models import LEVELS, UNESTIMATED, QueryRun, fingerprint, is_heavy  # noqa: F401 (is_heavy re-exported)
+from .models import LEVELS, UNESTIMATED, QueryRun, fingerprint, is_heavy, location, split_location  # noqa: F401
 
 LABELS = {
     "fast": ("Fast", "should finish in under a second"),
@@ -217,9 +218,11 @@ def _text_findings(sql, masked):
 
 
 # ---------------------------------------------------------------- main entry
-def analyze(sql, database=None, limit=False, guard=True):
+def analyze(sql, database=None, limit=False, guard=True, bound=None):
     """Health check for one statement (limit=True: with the 'Limit N' tick box on).
-    Cached per SQL+database fingerprint, schema version and limit flag."""
+    database is a location (data source + database). bound = params.bind() result when the SQL has
+    {{ parameters }}: the plan uses those values. Cached per SQL fingerprint, values, schema version
+    and limit flag."""
     fp = fingerprint(database, sql)
     try:
         ver = runner.schema_version(database) if database else "-"   # new index / manual refresh -> fresh check
@@ -228,10 +231,12 @@ def analyze(sql, database=None, limit=False, guard=True):
     # The verdict depends on the .env thresholds too: changing them must not reuse old verdicts.
     limits = (f"{settings.HEALTH_WARN_ROWS}-{settings.HEALTH_DANGER_ROWS}-{settings.MAX_RESULT_ROWS}-"
               f"{settings.RESULT_HINT_ROWS}-{settings.LIMIT_ROWS}")
-    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{limits}:{int(bool(limit))}{int(bool(guard))}:{fp}"
+    run_sql, args = (bound[0], bound[1]) if bound and bound[1] is not None else (sql, None)
+    values = hashlib.sha1(repr(args).encode()).hexdigest()[:10] if args is not None else "-"
+    key = f"sd:analysis:v{ANALYZER_VERSION}:{ver}:{limits}:{int(bool(limit))}{int(bool(guard))}:{values}:{fp}"
     result = cache.get(key)
     if result is None:
-        result = _analyze(sql, database, bool(limit), bool(guard))
+        result = _analyze(run_sql, database, bool(limit), bool(guard), args)
         if not result.get("transient"):          # a database hiccup must not be remembered
             cache.set(key, result, settings.SCHEMA_CACHE_SECONDS)
     result = dict(result)
@@ -239,9 +244,10 @@ def analyze(sql, database=None, limit=False, guard=True):
     return result
 
 
-def _analyze(sql, database, limit=False, guard=True):
+def _analyze(sql, database, limit=False, guard=True, args=None):
+    src_key, _ = split_location(database)
     try:
-        plan, checked = runner.explain(sql, database, limit=limit, guard=guard)
+        plan, checked = runner.explain(sql, database, limit=limit, guard=guard, args=args)
     except runner.QueryError as e:
         if e.code == runner.ER_QUERY_TIMEOUT:      # even planning is too slow: don't guess "fast"
             label, estimate = LABELS[UNESTIMATED]
@@ -263,10 +269,10 @@ def _analyze(sql, database, limit=False, guard=True):
     tables, seen = [], set()
     for n in parsed["nodes"]:
         table = n["table"] or aliases.get(n["alias"] or "", n["alias"])
-        schema = n["schema"] or database
+        schema = n["schema"] or split_location(database)[1]
         if not table or table.startswith("<") or not schema:
             continue
-        facts = runner.table_facts(schema, table) if (schema, table) not in seen else None
+        facts = runner.table_facts(location(src_key, schema), table) if (schema, table) not in seen else None
         if facts:
             seen.add((schema, table))
             tables.append({**facts, "schema": schema})

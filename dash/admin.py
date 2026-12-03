@@ -7,9 +7,9 @@ from django.contrib.auth.models import Group
 from django.template.response import TemplateResponse
 from django.utils.html import format_html
 
-from . import approvals, roles, sso
-from .models import (AuditLog, Dashboard, DownloadLog, LoginEvent, LoginLink, Query, QueryAnalysis, QueryReview,
-                     QueryRun, SSOIdentity, Widget)
+from . import approvals, datasources, roles, sso
+from .models import (AuditLog, Dashboard, DataSource, DownloadLog, LoginEvent, LoginLink, Query, QueryAnalysis,
+                     QueryReview, QueryRun, SSOIdentity, Widget)
 
 
 @admin.register(Query)
@@ -49,6 +49,72 @@ class DashboardAdmin(admin.ModelAdmin):
     list_filter = ["published"]
     search_fields = ["name", "description"]
     inlines = [WidgetInline]
+
+
+# ---------------------------------------------------------------- data sources
+class DataSourceForm(forms.ModelForm):
+    password = forms.CharField(required=False, widget=forms.PasswordInput(render_value=False),
+                               help_text="Stored encrypted. Leave empty to keep the current password.")
+
+    class Meta:
+        model = DataSource
+        fields = ["name", "host", "port", "user", "password", "default_database", "allowed_databases", "active"]
+
+    def clean(self):
+        data = super().clean()
+        if not self.instance.use_env:
+            for field in ("host", "user"):
+                if not data.get(field):
+                    self.add_error(field, "Required.")
+        return data
+
+
+@admin.register(DataSource)
+class DataSourceAdmin(admin.ModelAdmin):
+    """MySQL servers people may query. Owner and Admins manage them; passwords are never shown again."""
+    form = DataSourceForm
+    list_display = ["name", "where", "default_database", "active", "queries"]
+    actions = ["test_connection"]
+
+    def get_fields(self, request, obj=None):
+        if obj and obj.use_env:
+            return ["name", "where", "note"]
+        return ["name", "host", "port", "user", "password", "default_database", "allowed_databases", "active"]
+
+    def get_readonly_fields(self, request, obj=None):
+        return ["name", "where", "note"] if obj and obj.use_env else []
+
+    def has_delete_permission(self, request, obj=None):
+        return False      # queries and logs refer to it: switch it off instead
+
+    @admin.display(description="Login and server")
+    def where(self, obj):
+        return datasources.describe(obj)
+
+    @admin.display(description="")
+    def note(self, obj):
+        return "This source reads MYSQL_HOST / MYSQL_USER / MYSQL_PASSWORD from .env. Change it there."
+
+    @admin.display(description="Queries")
+    def queries(self, obj):
+        return Query.objects.filter(data_source__isnull=True).count() if obj.use_env else obj.query_set.count()
+
+    def save_model(self, request, obj, form, change):
+        raw = form.cleaned_data.get("password")
+        if raw:
+            obj.password_encrypted = datasources.encrypt(raw)
+        super().save_model(request, obj, form, change)
+
+    @admin.action(description="Test connection", permissions=["view"])
+    def test_connection(self, request, queryset):
+        for src in queryset:
+            try:
+                info = datasources.test_connection(src)
+                level = messages.WARNING if info["warning"] else messages.SUCCESS
+                self.message_user(request, f"{src.name}: connected ({info['version']}, {info['databases']} databases)"
+                                           + (f". Warning: {info['warning']}" if info["warning"] else ""), level)
+            except Exception as e:                    # noqa: BLE001 - show any failure to the admin
+                self.message_user(request, f"{src.name}: {e}", messages.ERROR)
 
 
 # ---------------------------------------------------------------- logs: read-only, never deleted

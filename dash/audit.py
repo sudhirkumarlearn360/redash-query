@@ -108,13 +108,18 @@ def _label(obj):
 
 
 # ---------------------------------------------------------------- what is tracked
+SECRET_FIELDS = {"password_encrypted"}          # logged as "changed", never the value
+
+
 def _models():
-    from .models import Dashboard, Query, Widget
+    from .models import Dashboard, DataSource, Query, Widget
     return {
+        DataSource: ("datasource", ["name", "host", "port", "user", "password_encrypted", "default_database",
+                                    "allowed_databases", "active"]),
         get_user_model(): ("user", ["username", "email", "first_name", "last_name", "is_active", "is_staff",
                                     "is_superuser"]),
-        Query: ("query", ["name", "database", "sql", "chart", "x_col", "y_col", "owner_id", "status",
-                          "approved_by_id"]),
+        Query: ("query", ["name", "data_source_id", "database", "sql", "params", "chart", "x_col", "y_col",
+                          "owner_id", "status", "approved_by_id"]),
         Dashboard: ("dashboard", ["name", "description", "owner_id", "published", "auto_refresh"]),
         Widget: ("widget", ["dashboard_id", "query_id", "title", "chart", "x_col", "y_col", "width"]),
     }
@@ -141,13 +146,16 @@ def _after_save(sender, instance, created, raw=False, **kwargs):
     kind, fields = _models()[sender]
     if created:
         log(f"{kind}.add", instance, changes={k: v for k, v in _snapshot(instance, fields).items()
-                                              if v not in (None, "", False)})
+                                              if v not in (None, "", False) and k not in SECRET_FIELDS})
         return
     old = getattr(instance, "_audit_old", None)
     if not old:
         return
     new = _snapshot(instance, fields)
     diff = {f: [_plain(old.get(f)), new[f]] for f in fields if _plain(old.get(f)) != new[f]}
+    for f in SECRET_FIELDS & set(diff):
+        diff["password"] = ["(hidden)", "changed"]
+        del diff[f]
     if not diff:
         return
     action = f"{kind}.change"
@@ -162,7 +170,8 @@ def _after_delete(sender, instance, **kwargs):
     if _quiet.get():
         return
     kind, fields = _models()[sender]
-    log(f"{kind}.delete", instance, changes={"deleted": _snapshot(instance, fields)})
+    log(f"{kind}.delete", instance, changes={"deleted": {k: v for k, v in _snapshot(instance, fields).items()
+                                                          if k not in SECRET_FIELDS}})
 
 
 def _groups_changed(sender, instance, action, reverse, pk_set, **kwargs):

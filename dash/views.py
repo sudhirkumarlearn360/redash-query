@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import tempfile
@@ -18,9 +19,10 @@ from django.http import FileResponse, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import ai, analyzer, approvals, dashboards, export, runner
+from . import ai, analyzer, approvals, dashboards, datasources, export, params, runner
 from .models import LEVELS, UNESTIMATED, Dashboard, DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, Widget, \
     fingerprint, is_heavy
+from .models import location, split_location
 
 SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
 HEAVY_LEVELS = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
@@ -35,6 +37,35 @@ def _json_body(request):
     except (ValueError, UnicodeDecodeError):
         return None
     return body if isinstance(body, dict) else None
+
+
+def _where(source, database):
+    """The location (data source + database) for request values, or raise runner.QueryError."""
+    try:
+        return datasources.location_for(source or None, database or "")
+    except datasources.SourceError as e:
+        raise runner.QueryError(str(e), "config")
+
+
+def _bind(sql, specs, values):
+    """params.bind() -> (bound, None) or (None, JsonResponse 400)."""
+    try:
+        return params.bind(sql, specs, values), None
+    except params.ParamError as e:
+        return None, JsonResponse({"error": str(e), "code": "params"}, status=400)
+
+
+def _saved_values(request):
+    """Parameter values for a saved query: ?p=<json> on GET, {"params": {...}} on POST."""
+    raw = request.GET.get("p")
+    if raw:
+        try:
+            values = json.loads(raw)
+            return values if isinstance(values, dict) else {}
+        except ValueError:
+            return {}
+    body = _json_body(request) if request.method == "POST" else None
+    return (body or {}).get("params") if isinstance((body or {}).get("params"), dict) else {}
 
 
 def _unavailable(health=None):
@@ -61,10 +92,12 @@ def _int(value, default=None):
 class QueryForm(forms.ModelForm):
     class Meta:
         model = Query
-        fields = ["name", "database", "sql", "chart", "x_col", "y_col"]
+        fields = ["name", "data_source", "database", "sql", "params", "chart", "x_col", "y_col"]
         widgets = {
             "sql": forms.Textarea(attrs={"rows": 10, "spellcheck": "false"}),
             "database": forms.HiddenInput(),
+            "data_source": forms.HiddenInput(),
+            "params": forms.HiddenInput(),
         }
 
     def __init__(self, *args, **kwargs):
@@ -79,6 +112,18 @@ class QueryForm(forms.ModelForm):
         except runner.QueryError as e:
             raise forms.ValidationError(str(e))
         return self.cleaned_data["sql"]
+
+    def clean_data_source(self):
+        src = self.cleaned_data.get("data_source")
+        if src is not None and not src.active:
+            raise forms.ValidationError("This data source is switched off.")
+        return None if src is not None and src.use_env else src      # Default is stored as empty
+
+    def clean(self):
+        data = super().clean()
+        if "sql" in data:            # definitions for exactly the {{ names }} the SQL uses
+            data["params"] = params.clean_specs(data.get("params"), data["sql"])
+        return data
 
 
 def _result(fn, *args):
@@ -102,7 +147,11 @@ def _scope(request, qs, user_field):
 def databases(request):
     if not _is_analyst(request.user):
         return JsonResponse({"error": "You need Analyst rights."}, status=403)
-    return _result(runner.list_databases, request.GET.get("refresh") == "1")
+    try:
+        src = datasources.resolve(request.GET.get("source") or None)
+    except datasources.SourceError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    return _result(lambda: runner.list_databases(request.GET.get("refresh") == "1", source=src.key))
 
 
 @login_required
@@ -110,9 +159,13 @@ def schema(request, db):
     if not _is_analyst(request.user):
         return JsonResponse({"error": "You need Analyst rights."}, status=403)
     refresh = request.GET.get("refresh") == "1"
-    if db not in runner.list_databases(refresh):
-        return JsonResponse({"error": "Unknown database"}, status=404)
-    return _result(runner.schema, db, refresh)
+    try:
+        src = datasources.resolve(request.GET.get("source") or None)
+        if db not in runner.list_databases(refresh, source=src.key):
+            return JsonResponse({"error": "Unknown database"}, status=404)
+    except (datasources.SourceError, runner.QueryError) as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    return _result(runner.schema, location(src.key, db), refresh)
 
 
 class DashboardForm(forms.ModelForm):
@@ -405,7 +458,9 @@ def edit(request, pk=None):
         return HttpResponseForbidden("You need Analyst rights to save queries.")
     editable = obj is None or can_change(request.user, obj)
     old_fp = obj.fingerprint if obj else ""
-    initial = {} if obj else {"sql": request.GET.get("sql", ""), "database": request.GET.get("db", "")}
+    src_key, db = split_location(request.GET.get("db", ""))       # "Open in editor" from History
+    initial = {} if obj else {"sql": request.GET.get("sql", ""), "database": db,
+                              "data_source": int(src_key[1:]) if src_key[1:].isdigit() else None}
     # Someone else's query: the form saves a new copy owned by the current user.
     form = QueryForm(request.POST or None, instance=obj if editable else None,
                      initial=initial if editable else QueryForm(instance=obj).initial)
@@ -427,8 +482,10 @@ def edit(request, pk=None):
             q.status, q.approved_hash, q.approved_by, q.approved_at = Query.DRAFT, "", None, None
             q.save()
             approvals.on_created(q, request.user)
-        health = analyzer.analyze(q.sql, q.database or None)
-        approvals.record_health(q, health)
+        bound = params.bind_defaults(q)
+        health = analyzer.analyze(q.sql, q.location or None, bound=bound)
+        if bound is not None or not q.params:
+            approvals.record_health(q, health)
         if q.blocked:
             messages.warning(request, f"Saved “{q.name}”. It is a heavy query ({health['label']}): "
                                       "request approval below before anyone can run it.")
@@ -447,6 +504,8 @@ def edit(request, pk=None):
         "my_boards": dashboards.editable(request.user) if obj and analyst else [],
         "can_add": bool(obj and analyst and approvals.can_run_saved(request.user, obj)),
         "widths": Widget.WIDTHS,
+        "sources": datasources.options(),
+        "param_types": params.TYPES, "range_tokens": params.RANGE_TOKENS, "date_tokens": params.DATE_TOKENS,
     })
 
 
@@ -491,12 +550,14 @@ def approvals_page(request):
     pending = []
     for q in Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"):
         # built-in check is cached; AI review was stored when approval was requested
-        q.health = analyzer.public(analyzer.analyze(q.sql, q.database or None))
+        bound = params.bind_defaults(q)
+        q.health = analyzer.public(analyzer.analyze(q.sql, q.location or None, bound=bound))
         if q.health.get("transient"):
             q.health_level = q.health_level or "unestimated"   # keep listing it; can't check right now
         elif q.health["level"] != "unknown":
             q.health_level = q.health["level"]                  # for this page only: no write on GET
-        if not q.heavy:
+        unknown = bool(q.params) and bound is None       # parameters without defaults: approver decides
+        if not q.heavy and not unknown:
             continue                       # light queries need no approval (left over from the old rule)
         pending.append(q)
         req = q.reviews.filter(action="requested").select_related("analysis").first()
@@ -527,62 +588,86 @@ def run_adhoc(request):
     if body is None:
         return JsonResponse({"error": "Send a JSON object."}, status=400)
     sql, db = body.get("sql", ""), body.get("database") or ""
+    try:
+        loc = _where(body.get("source"), db)
+    except runner.QueryError as e:
+        return JsonResponse({"error": str(e)}, status=400)
     query_id = _int(body.get("query_id"))
-    query_id = query_id if query_id and Query.objects.filter(pk=query_id).exists() else None
+    saved = Query.objects.filter(pk=query_id).first() if query_id else None
+    same = bool(saved and saved.fingerprint == fingerprint(loc, sql))
+    bound, problem = _bind(sql, body.get("param_specs") if body.get("param_specs") is not None
+                           else (saved.params if saved else []), body.get("params"))
+    if problem:
+        return problem
     # Health gate: EXPLAIN first (cheap, cached). Heavy queries need approval (approvers: a confirm).
     limit = body.get("limit") is True
-    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit)
+    verdict, health = approvals.gate(request.user, sql, loc, confirm=body.get("confirm_risk") is True,
+                                     limit=limit, bound=bound)
     if verdict == approvals.UNAVAILABLE:
         return _unavailable(health)
-    if query_id and not limit:            # a 'Limit N' run says nothing about the full query's cost
-        saved = Query.objects.get(pk=query_id)
-        if saved.fingerprint == fingerprint(db, sql):
-            approvals.record_health(saved, health)
+    if same and not limit and not bound[2]:     # a 'Limit N' or parameter run says little about the default cost
+        approvals.record_health(saved, health)
     health = analyzer.public(health)
     if verdict == approvals.NEEDS_CONFIRM:
         return JsonResponse({"needs_confirm": True, "health": health,
                              "error": "Not run: this is a heavy query. Review the warnings, then confirm."}, status=409)
     if verdict == approvals.NEEDS_APPROVAL:
-        saved = Query.objects.filter(pk=query_id).first() if query_id else None
-        same = bool(saved and saved.fingerprint == fingerprint(db, sql))
         return JsonResponse({"needs_approval": True, "health": health,
                              "saved": same, "status": saved.status if same else "",
                              "can_request": same and saved.owner_id == request.user.id
                                             and saved.status in (Query.DRAFT, Query.REJECTED),
                              "error": "Not run: heavy queries need an approver's OK before they run."}, status=409)
-    run = QueryRun(user=request.user, query_id=query_id, database=db, sql=sql, sql_hash=fingerprint(db, sql),
-                   override=verdict == approvals.OVERRIDE)
+    run = QueryRun(user=request.user, query=saved, database=loc, sql=sql, sql_hash=fingerprint(loc, sql),
+                   override=verdict == approvals.OVERRIDE, params=bound[2], source="editor")
+    run_id = str(body.get("run_id") or "")[:64] or None
     start = time.monotonic()
     try:
-        data = runner.run(sql, db or None, limit=limit)
+        data = runner.run(bound[0], loc or None, limit=limit, args=bound[1], run_id=run_id, user_id=request.user.pk)
         run.rows = data["row_count"]
         data.pop("bytes", None)
-        resp = JsonResponse({**data, "health": health})
+        resp = JsonResponse({**data, "health": health, "params": bound[2]})
     except runner.ResultTooLarge as e:
         run.ok, run.error = False, str(e)
         resp = _too_large(e, health)
     except runner.QueryError as e:
         run.ok, run.error = False, str(e)
-        resp = JsonResponse({"error": str(e), "health": health}, status=400)
+        resp = JsonResponse({"error": str(e), "health": health, "code": e.code if isinstance(e.code, str) else None},
+                            status=400)
     run.duration_ms = int((time.monotonic() - start) * 1000)
     run.save()
     return resp
 
 
 @login_required
+@require_POST
+def cancel_run(request):
+    """Stop button in the editor: kills the person's own running query on MySQL."""
+    body = _json_body(request) or {}
+    ok = runner.cancel(str(body.get("run_id") or "")[:64], request.user)
+    return JsonResponse({"ok": ok, "error": "" if ok else "That query has already finished."},
+                        status=200 if ok else 404)
+
+
+@login_required
 def run_saved(request, pk):
-    """Dashboard cards: cached per query version, so page loads don't hit MySQL every time."""
+    """Dashboard cards / read-only page: cached per query version and parameter values, so page loads
+    don't hit MySQL every time. Parameter values: ?p={"name": value, ...} (else the defaults)."""
     q = get_object_or_404(Query, pk=pk)
+    bound, problem = _bind(q.sql, q.params, _saved_values(request))
+    if problem:
+        return problem
+    values = hashlib.sha1(json.dumps(bound[2], sort_keys=True).encode()).hexdigest()[:10] if bound[2] else "-"
     # The approval state is part of the key: a revoke (or new approval) never reuses an old result.
-    key = f"sd:result:{q.pk}:{q.fingerprint}:{q.status}:{(q.approved_hash or '-')[:12]}"
+    key = f"sd:result:{q.pk}:{q.fingerprint}:{q.status}:{(q.approved_hash or '-')[:12]}:{values}"
     # A manual refresh re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
-    forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}", 1, 15)
+    forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}:{values}", 1, 15)
     if not forced and (data := cache.get(key)) is not None:
         return JsonResponse(data)          # already ran (it passed the approval gate when it did)
-    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False)
+    verdict, health = approvals.gate(request.user, q.sql, q.location, allow_override=False, bound=bound)
     if verdict == approvals.UNAVAILABLE:
         return _unavailable(health)
-    approvals.record_health(q, health)
+    if not bound[2]:
+        approvals.record_health(q, health)
     if verdict != approvals.OK:
         return JsonResponse({"needs_approval": True, "code": "needs_approval", "health": analyzer.public(health),
                              "error": f"Heavy query ({health['label']}): it runs once an approver approves it."},
@@ -597,7 +682,7 @@ def run_saved(request, pk):
             if (data := cache.get(key)) is not None:
                 return JsonResponse(data)
     try:
-        data = runner.run(q.sql, q.database or None)
+        data = runner.run(bound[0], q.location or None, args=bound[1])
     except runner.ResultTooLarge as e:
         return _too_large(e, None)
     except runner.QueryError as e:
@@ -605,6 +690,7 @@ def run_saved(request, pk):
     finally:
         cache.delete(lock)
     data["fetched_at"] = timezone.now().isoformat()
+    data["params"] = bound[2]
     if data.pop("bytes", 0) <= settings.RESULT_CACHE_MAX_MB * 1024 * 1024:   # don't bloat the cache
         cache.set(key, data, settings.RESULT_CACHE_SECONDS)
     return JsonResponse(data)
@@ -619,8 +705,16 @@ def analyze(request):
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "Send a JSON object."}, status=400)
-    return JsonResponse(analyzer.public(analyzer.analyze(body.get("sql", ""), body.get("database") or None,
-                                                         limit=body.get("limit") is True)))
+    sql = body.get("sql", "")
+    try:
+        loc = _where(body.get("source"), body.get("database"))
+    except runner.QueryError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    bound, problem = _bind(sql, body.get("param_specs") or [], body.get("params"))
+    if problem:
+        return problem
+    return JsonResponse(analyzer.public(analyzer.analyze(sql, loc or None, limit=body.get("limit") is True,
+                                                         bound=bound)))
 
 
 @login_required
@@ -632,9 +726,13 @@ def analyze_ai(request):
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "Send a JSON object."}, status=400)
+    sql = body.get("sql", "")
     try:
-        return JsonResponse(ai.review(body.get("sql", ""), body.get("database") or None, request.user,
-                                      force=body.get("force") is True))
+        loc = _where(body.get("source"), body.get("database"))
+        bound, problem = _bind(sql, body.get("param_specs") or [], body.get("params"))
+        if problem:
+            return problem
+        return JsonResponse(ai.review(sql, loc or None, request.user, force=body.get("force") is True, bound=bound))
     except ai.AIError as e:
         return JsonResponse({"error": str(e)}, status=e.status)
     except runner.QueryError as e:
@@ -679,7 +777,7 @@ def _download_rate_ok(user):
     return started <= rate
 
 
-def _download(request, sql, database, fmt, limit=False, query=None, name="query"):
+def _download(request, sql, database, fmt, limit=False, query=None, name="query", bound=None):
     """Build the full result into a temp file, then send it with an exact Content-Length, so a
     download arrives complete or fails visibly. Every attempt is logged."""
     if fmt not in export.FORMATS or (fmt == "xlsx" and not export.xlsx_available()):
@@ -693,13 +791,15 @@ def _download(request, sql, database, fmt, limit=False, query=None, name="query"
                                       "Wait for one to finish."}, status=429)
     log = DownloadLog(user=request.user, query=query, database=database or "", sql=sql,
                       sql_hash=fingerprint(database or None, sql), fmt=fmt)
+    run_sql, args = (bound[0], bound[1]) if bound and bound[1] is not None else (sql, None)
     start = time.monotonic()
     if settings.DOWNLOAD_TMP_DIR:            # on disk: a big file mustn't fill a RAM-backed /tmp
         os.makedirs(settings.DOWNLOAD_TMP_DIR, exist_ok=True)
     tmp = tempfile.NamedTemporaryFile(prefix="simpledash-", suffix="." + export.FORMATS[fmt][1],
                                       dir=settings.DOWNLOAD_TMP_DIR)
     try:
-        counter = export.write(fmt, runner.stream(sql, database or None, limit=limit, clean=False), tmp, title=name)
+        counter = export.write(fmt, runner.stream(run_sql, database or None, limit=limit, clean=False, args=args),
+                               tmp, title=name)
         log.rows, log.bytes, log.ok = counter.rows, counter.bytes, True
     except (runner.QueryError, export.ExportError) as e:
         tmp.close()                               # deletes the partial file
@@ -730,19 +830,27 @@ def download_adhoc(request):
     body = _json_body(request)
     if body is None:
         return JsonResponse({"error": "Send a JSON object."}, status=400)
-    sql, db, limit = body.get("sql", ""), body.get("database") or "", body.get("limit") is True
+    sql, limit = body.get("sql", ""), body.get("limit") is True
+    try:
+        loc = _where(body.get("source"), body.get("database"))
+    except runner.QueryError as e:
+        return JsonResponse({"error": str(e)}, status=400)
     query_id = _int(body.get("query_id"))
     query = Query.objects.filter(pk=query_id).first() if query_id else None
+    bound, problem = _bind(sql, body.get("param_specs") if body.get("param_specs") is not None
+                           else (query.params if query else []), body.get("params"))
+    if problem:
+        return problem
     # Gate exactly what the download runs: no browser cap, so no 'LIMIT 100001' in the plan either.
-    verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit,
-                                     guard=False)
+    verdict, health = approvals.gate(request.user, sql, loc, confirm=body.get("confirm_risk") is True, limit=limit,
+                                     guard=False, bound=bound)
     if verdict == approvals.UNAVAILABLE:
         return _unavailable(health)
     if verdict in (approvals.NEEDS_APPROVAL, approvals.NEEDS_CONFIRM):
         return JsonResponse({"error": "Heavy query: it needs approval before it can run or be downloaded.",
                              verdict: True, "health": analyzer.public(health)}, status=409)
-    name = query.name if query and query.fingerprint == fingerprint(db, sql) else "query"
-    return _download(request, sql, db, body.get("fmt", ""), limit=limit, query=query, name=name)
+    name = query.name if query and query.fingerprint == fingerprint(loc, sql) else "query"
+    return _download(request, sql, loc, body.get("fmt", ""), limit=limit, query=query, name=name, bound=bound)
 
 
 @login_required
@@ -752,11 +860,14 @@ def download_saved(request, pk):
     q = get_object_or_404(Query, pk=pk)
     if not request.user.has_perm("dash.download_data"):
         return JsonResponse({"error": "You don't have permission to download data."}, status=403)
-    verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False, guard=False)
+    body = _json_body(request) or {}
+    bound, problem = _bind(q.sql, q.params, body.get("params") if isinstance(body.get("params"), dict) else {})
+    if problem:
+        return problem
+    verdict, health = approvals.gate(request.user, q.sql, q.location, allow_override=False, guard=False, bound=bound)
     if verdict == approvals.UNAVAILABLE:
         return _unavailable(health)
     if verdict != approvals.OK:
         return JsonResponse({"error": f"Heavy query ({health['label']}): it can be downloaded once an approver "
                                       "approves it.", "needs_approval": True}, status=409)
-    body = _json_body(request) or {}
-    return _download(request, q.sql, q.database, body.get("fmt", ""), query=q, name=q.name)
+    return _download(request, q.sql, q.location, body.get("fmt", ""), query=q, name=q.name, bound=bound)

@@ -13,6 +13,24 @@ def normalize_sql(sql):
     return re.sub(r"[\s;]+$", "", (sql or "").strip())
 
 
+LOCATION_SEP = "::"
+
+
+def location(source_key, database):
+    """Where a query runs: "<db>" on the Default source, "<source key>::<db>" elsewhere."""
+    database = database or ""
+    return f"{source_key}{LOCATION_SEP}{database}" if source_key else database
+
+
+def split_location(loc):
+    """ "s3::sales" -> ("s3", "sales");  "sales" -> ("", "sales")."""
+    loc = loc or ""
+    if LOCATION_SEP in loc:
+        key, _, db = loc.partition(LOCATION_SEP)
+        return key, db
+    return "", loc
+
+
 def fingerprint(database, sql):
     """Identity of 'this SQL on this database'. Approval is tied to it."""
     return hashlib.sha256(f"{database or ''}\n{normalize_sql(sql)}".encode()).hexdigest()
@@ -27,6 +45,37 @@ def is_heavy(level):
     return LEVELS.index(level) >= LEVELS.index(getattr(settings, "APPROVAL_LEVEL", "slow"))
 
 
+class DataSource(models.Model):
+    """A MySQL server people can query. "Default" reads MYSQL_* from .env (nothing secret stored here);
+    others keep their password encrypted with DATA_SOURCE_KEY."""
+
+    name = models.CharField(max_length=100, unique=True)
+    use_env = models.BooleanField("uses .env MYSQL_* settings", default=False, editable=False)
+    host = models.CharField(max_length=255, blank=True)
+    port = models.PositiveIntegerField(default=3306)
+    user = models.CharField("MySQL user", max_length=100, blank=True, help_text="A SELECT-only login.")
+    password_encrypted = models.TextField(blank=True, editable=False)
+    default_database = models.CharField(max_length=64, blank=True)
+    allowed_databases = models.CharField(max_length=1000, blank=True,
+                                         help_text="Comma-separated; empty = every database this login can see.")
+    active = models.BooleanField(default=True, help_text="Untick to stop all queries on this source.")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-use_env", "name"]
+        constraints = [models.UniqueConstraint(fields=["use_env"], condition=models.Q(use_env=True),
+                                               name="one_env_source")]
+
+    def __str__(self):
+        return self.name
+
+    @property
+    def key(self):
+        """Short id used in locations, cache keys and fingerprints. Default (.env) is "" (unchanged)."""
+        return "" if self.use_env else f"s{self.pk}"
+
+
 class Query(models.Model):
     CHARTS = [("table", "Table"), ("bar", "Bar"), ("line", "Line"), ("pie", "Pie"), ("number", "Number")]
     DRAFT, PENDING, APPROVED, REJECTED = "draft", "pending", "approved", "rejected"
@@ -34,8 +83,11 @@ class Query(models.Model):
 
     name = models.CharField(max_length=200)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL)
+    data_source = models.ForeignKey(DataSource, null=True, blank=True, on_delete=models.PROTECT,
+                                    help_text="Empty = the Default source")
     database = models.CharField(max_length=64, blank=True)
     sql = models.TextField()
+    params = models.JSONField(default=list, blank=True, help_text="Parameter definitions for {{ name }} in the SQL")
     chart = models.CharField(max_length=10, choices=CHARTS, default="table")
     x_col = models.CharField("X / label column", max_length=100, blank=True)
     y_col = models.CharField("Y / value column", max_length=100, blank=True)
@@ -66,8 +118,13 @@ class Query(models.Model):
         return self.name
 
     @property
+    def location(self):
+        """Data source + database, e.g. "counselqueue" (Default source) or "s3::analytics"."""
+        return location(self.data_source.key if self.data_source_id else "", self.database)
+
+    @property
     def fingerprint(self):
-        return fingerprint(self.database, self.sql)
+        return fingerprint(self.location, self.sql)
 
     @property
     def is_approved(self):
@@ -189,6 +246,9 @@ class QueryRun(AppendOnlyModel):
     duration_ms = models.PositiveIntegerField(default=0)
     error = models.TextField(blank=True)
     override = models.BooleanField(default=False, help_text="Approver ran a heavy query without approval")
+    params = models.JSONField(default=dict, blank=True)
+    source = models.CharField(max_length=10, default="editor", blank=True,
+                              help_text="editor / dashboard / scheduler")
     created = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:

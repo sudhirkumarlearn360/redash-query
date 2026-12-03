@@ -188,7 +188,7 @@ class CheckSqlTests(TestCase):
             check_sql("SELECT 1; DROP TABLE t")
 
 
-def fake_analyze(sql, database=None, limit=False, guard=True):
+def fake_analyze(sql, database=None, limit=False, guard=True, bound=None):
     """Test double for the health check: SQL mentioning 'big' is heavy (Will choke)."""
     heavy = "big" in (sql or "").lower()
     return {"level": "choke" if heavy else "fast", "label": "Will choke" if heavy else "Fast", "estimate": "",
@@ -807,7 +807,7 @@ class SchemaFreshnessTests(TestCase):
         from dash import runner
         state = {"ver": ("1", "111"), "tables": [("queue_student", "id")], "full_reads": 0}
 
-        def fake_meta(sql, params=()):
+        def fake_meta(sql, params=(), source=""):
             if "CRC32" in sql:
                 return [state["ver"]]
             state["full_reads"] += 1
@@ -836,12 +836,12 @@ class CacheVersionTests(TestCase):
         meta = {"row": ("17", "1", "t", "40", "2", "3")}
         calls = {"explain": 0}
 
-        def fake_meta(q, params=()):
+        def fake_meta(q, params=(), source=""):
             if "CRC32" in q:
                 return [meta["row"]]
             return [("queue_student", "id")]
 
-        def fake_explain(s, db, limit=False, guard=True):
+        def fake_explain(s, db, limit=False, guard=True, args=None):
             calls["explain"] += 1
             return _fixture("explain_v2_join_lookup"), s
 
@@ -1063,6 +1063,9 @@ class FakeConn:
     def close(self):
         self.closed = True
 
+    def thread_id(self):
+        return 4242
+
 
 @override_settings(MAX_RESULT_ROWS=5, MAX_RESULT_MB=1, LIMIT_ROWS=3)
 class RunnerTests(TestCase):
@@ -1088,7 +1091,7 @@ class RunnerTests(TestCase):
         err, cur, conn, abort = self._run([(i,) for i in range(50)], sql="SELECT id FROM t LIMIT 50")
         self.assertIsInstance(err, ResultTooLarge)
         self.assertEqual((err.code, err.reason), ("too_large", "rows"))
-        abort.assert_called_once_with(conn, cur)                   # killed, not drained
+        abort.assert_called_once_with(conn, cur, "")                 # killed, not drained
         self.assertFalse(conn.closed)
 
     def test_size_cap(self):
@@ -1406,7 +1409,7 @@ class DownloadGateTests(TestCase):
         scan = {"operation": "Table scan on big", "access_type": "table", "table_name": "big",
                 "estimated_rows": 100_000_000.0}
 
-        def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
+        def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True, args=None):
             if guard:   # the browser run: LIMIT 100001 really stops a plain scan early
                 return {"query_plan": {"operation": "Limit", "access_type": "limit", "limit": 100001,
                                        "estimated_rows": 100001.0, "inputs": [scan]}}, sql
@@ -2433,3 +2436,197 @@ class DoctorTests(TestCase):
         text = out.getvalue()
         for part in ("app database", "migrations", "cache", "Google sign-in", "owner", "scheduler"):
             self.assertIn(part, text)
+
+
+# ================================================================ data sources, parameters, cancel
+class ParamTests(TestCase):
+    def bind(self, sql, specs=(), values=None):
+        from . import params
+        return params.bind(sql, list(specs), values or {})
+
+    def test_placeholders_are_bound_never_pasted(self):
+        sql, args, shown = self.bind("SELECT * FROM t WHERE city = {{ city }} AND note LIKE '%x%' -- {{ ignored }}",
+                                     values={"city": "x' OR 1=1 --"})
+        self.assertIn("city = %s", sql)
+        self.assertIn("LIKE '%%x%%'", sql)                       # literal % survives PyMySQL formatting
+        self.assertEqual(args, ["x' OR 1=1 --"])                 # just a string to compare against
+        self.assertNotIn("OR 1=1", sql)
+
+    def test_redash_style_quotes_and_embedded_refused(self):
+        from . import params
+        sql, args, _ = self.bind("SELECT 1 WHERE a = '{{ a }}' AND b = \"{{ a }}\"", values={"a": "v"})
+        self.assertEqual((sql.count("%s"), args), (2, ["v", "v"]))
+        with self.assertRaises(params.ParamError):
+            self.bind("SELECT '%{{ a }}%'", values={"a": "v"})
+
+    def test_no_placeholders_leaves_sql_untouched(self):
+        self.assertEqual(self.bind("SELECT 100 % 7 AS m"), ("SELECT 100 % 7 AS m", None, {}))
+
+    def test_types_defaults_and_errors(self):
+        from datetime import date
+        from . import params
+        specs = [{"name": "n", "type": "number"}, {"name": "d", "type": "date", "default": "today"},
+                 {"name": "r", "type": "daterange", "default": "last_7_days"},
+                 {"name": "c", "type": "dropdown", "options": ["A", "B"]}]
+        sql = "SELECT {{ n }}, {{ d }}, {{ r.start }}, {{ r.end }}, {{ c }}"
+        _, args, shown = self.bind(sql, specs, {"n": "42", "c": "B"})
+        self.assertEqual(args[0], 42)
+        self.assertIsInstance(args[1], date)
+        self.assertLessEqual(args[2], args[3])
+        self.assertEqual(shown["c"], "B")
+        for bad in ({"n": "4x", "c": "B"}, {"n": "1", "c": "Z"}, {"n": "1"}):
+            with self.assertRaises(params.ParamError, msg=bad):
+                self.bind(sql, specs, bad)
+        with self.assertRaises(params.ParamError):              # a range used without .start/.end
+            self.bind("SELECT {{ r }}", [{"name": "r", "type": "daterange", "default": "today"}])
+        with self.assertRaises(params.ParamError):
+            self.bind(sql, specs, {"n": "1", "c": "A", "r": {"start": "2026-02-01", "end": "2026-01-01"}})
+
+    def test_clean_specs_follows_the_sql(self):
+        from . import params
+        out = params.clean_specs([{"name": "old", "type": "number"}, {"name": "x", "type": "nope"},
+                                  {"name": "bad name!"}], "SELECT {{ x }}, {{ p.start }}, {{ p.end }}")
+        self.assertEqual([(s["name"], s["type"]) for s in out], [("x", "text"), ("p", "daterange")])
+
+
+@override_settings(CACHES=LOCMEM)
+class DataSourceTests(TestCase):
+    def setUp(self):
+        from .models import DataSource
+        self.default = DataSource.objects.get(use_env=True)
+        self.other = DataSource.objects.create(name="Analytics", host="db2", user="ro", port=3307)
+
+    def test_password_is_encrypted_at_rest(self):
+        from . import datasources
+        self.other.password_encrypted = datasources.encrypt("s3cret!")
+        self.other.save()
+        from .models import DataSource
+        stored = DataSource.objects.get(pk=self.other.pk).password_encrypted
+        self.assertNotIn("s3cret", stored)
+        self.assertEqual(datasources.config(DataSource.objects.get(pk=self.other.pk))["password"], "s3cret!")
+        with override_settings(DATA_SOURCE_KEY="a-completely-different-key-0123456789"):
+            with self.assertRaises(datasources.SourceError):
+                datasources.decrypt(stored)
+
+    def test_locations_and_fingerprints(self):
+        from .models import fingerprint, location
+        self.assertEqual(location(self.default.key, "sales"), "sales")             # Default: unchanged
+        self.assertEqual(location(self.other.key, "sales"), f"s{self.other.pk}::sales")
+        q = Query.objects.create(name="q", sql="SELECT 1", database="sales")
+        self.assertEqual(q.fingerprint, fingerprint("sales", "SELECT 1"))          # old approvals stay valid
+        q2 = Query.objects.create(name="q2", sql="SELECT 1", database="sales", data_source=self.other)
+        self.assertNotEqual(q.fingerprint, q2.fingerprint)                         # approval doesn't carry over
+
+    def test_switched_off_source_is_refused(self):
+        from . import datasources, runner
+        self.other.active = False
+        self.other.save()
+        with self.assertRaises(datasources.SourceError):
+            datasources.resolve(self.other.key)
+        with self.assertRaises(runner.QueryError):
+            runner._connect(f"{self.other.key}::x")
+
+    def test_apis_use_the_chosen_source(self):
+        from . import runner
+        u = _person("ana@careers360.com", role="Analysts")
+        self.client.force_login(u)
+        with patch.object(runner, "list_databases", return_value=["sales"]) as dbs:
+            self.client.get(f"/api/databases/?source={self.other.key}")
+            self.assertEqual(dbs.call_args.kwargs["source"], self.other.key)
+        with patch.object(runner, "run", return_value=dict(RESULT)) as run, \
+             patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            r = self.client.post("/api/run/", {"sql": "SELECT 1", "database": "sales", "source": self.other.key},
+                                 content_type="application/json")
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual(run.call_args.args[1], f"{self.other.key}::sales")
+        self.assertEqual(QueryRun.objects.get().database, f"{self.other.key}::sales")
+        r = self.client.post("/api/run/", {"sql": "SELECT 1", "database": "sales", "source": "s9999"},
+                             content_type="application/json")
+        self.assertEqual(r.status_code, 400)
+
+    def test_admin_keeps_password_when_left_empty_and_logs_no_secret(self):
+        from .models import AuditLog
+        owner = _owner()
+        self.client.force_login(owner)
+        r = self.client.post("/admin/dash/datasource/add/", {"name": "Replica", "host": "h", "port": 3306, "user": "ro",
+                                                              "password": "pw-1", "default_database": "",
+                                                              "allowed_databases": "", "active": "on"})
+        self.assertEqual(r.status_code, 302, r.content.decode()[:500])
+        from .models import DataSource
+        from . import datasources
+        src = DataSource.objects.get(name="Replica")
+        self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {"name": "Replica", "host": "h2", "port": 3306,
+                                                                     "user": "ro", "password": "",
+                                                                     "default_database": "", "allowed_databases": "",
+                                                                     "active": "on"})
+        src.refresh_from_db()
+        self.assertEqual((src.host, datasources.decrypt(src.password_encrypted)), ("h2", "pw-1"))
+        self.assertNotIn("pw-1", json.dumps(list(AuditLog.objects.values_list("changes", flat=True))))
+        self.assertEqual(self.client.get(f"/admin/dash/datasource/{self.default.pk}/delete/").status_code, 403)
+
+
+@override_settings(CACHES=LOCMEM)
+class CancelAndParamViewTests(TestCase):
+    def setUp(self):
+        self.ana = _person("ana@careers360.com", role="Analysts")
+        self.bea = _person("bea@careers360.com", role="Analysts")
+
+    def test_only_the_runner_or_an_admin_can_cancel(self):
+        from django.core.cache import cache
+        from . import runner
+        cache.set("sd:running:r1", {"thread": 77, "source": "", "user": self.ana.pk}, 60)
+        with patch.object(runner, "kill", return_value=True) as kill:
+            self.assertFalse(runner.cancel("r1", self.bea))
+            kill.assert_not_called()
+            self.assertTrue(runner.cancel("r1", self.ana))
+            kill.assert_called_once_with(77, "")
+        self.assertFalse(runner.cancel("unknown", self.ana))
+        self.client.force_login(self.ana)
+        self.assertEqual(self.client.post("/api/run/cancel/", {"run_id": "gone"}, content_type="application/json").status_code, 404)
+
+    def test_cancelled_query_says_so(self):
+        import pymysql
+        from django.core.cache import cache
+        from . import runner
+        conn, cur = FakeConn(), FakeCursor([["x"]], [])
+        cur.execute = lambda *a, **k: (_ for _ in ()).throw(pymysql.err.OperationalError(1317, "interrupted"))
+        cache.set("sd:cancelled:r2", 1, 60)
+        with patch.object(runner, "_open", return_value=(conn, cur)), patch.object(runner, "_abort") as abort:
+            with self.assertRaises(runner.QueryError) as cm:
+                runner.run("SELECT 1", "db", run_id="r2", user_id=self.ana.pk)
+        abort.assert_called_once()
+        self.assertIn("cancelled", str(cm.exception))
+        self.assertIsNone(cache.get("sd:running:r2"))
+
+    def test_editor_and_saved_runs_bind_parameters(self):
+        from . import runner
+        self.client.force_login(self.ana)
+        with patch.object(runner, "run", return_value=dict(RESULT)) as run, \
+             patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            r = self.client.post("/api/run/", {"sql": "SELECT * FROM t WHERE c = {{ c }}", "database": "db",
+                                               "param_specs": [{"name": "c", "type": "text"}],
+                                               "params": {"c": "x'--"}}, content_type="application/json")
+            self.assertEqual(r.status_code, 200, r.content)
+            self.assertEqual(run.call_args.args[0], "SELECT * FROM t WHERE c = %s")
+            self.assertEqual(run.call_args.kwargs["args"], ["x'--"])
+            r = self.client.post("/api/run/", {"sql": "SELECT {{ c }}", "database": "db"}, content_type="application/json")
+            self.assertEqual((r.status_code, r.json()["code"]), (400, "params"))      # no value, no default
+            q = Query.objects.create(name="p", owner=self.ana, sql="SELECT {{ n }}", database="db",
+                                     params=[{"name": "n", "type": "number", "default": "5"}])
+            self.client.get(f"/api/query/{q.pk}/")
+            self.assertEqual(run.call_args.kwargs["args"], [5])                          # the default
+            self.client.get(f"/api/query/{q.pk}/?p=" + json.dumps({"n": "7"}))
+            self.assertEqual(run.call_args.kwargs["args"], [7])                          # its own cache entry
+        self.assertEqual(QueryRun.objects.filter(params={"c": "x'--"}).count(), 1)
+
+    def test_saving_keeps_parameter_definitions_for_the_sql(self):
+        self.client.force_login(self.ana)
+        r = self.client.post("/query/new/", {"name": "p", "sql": "SELECT {{ city }}", "database": "",
+                                             "params": json.dumps([{"name": "city", "type": "dropdown",
+                                                                    "options": ["Delhi", "Pune"], "default": "Pune"},
+                                                                   {"name": "gone", "type": "text"}]),
+                                             "chart": "table"}, HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 302)
+        q = Query.objects.get(name="p")
+        self.assertEqual(q.params, [{"name": "city", "type": "dropdown", "label": "", "options": ["Delhi", "Pune"],
+                                     "default": "Pune"}])

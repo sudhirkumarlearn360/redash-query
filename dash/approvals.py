@@ -50,10 +50,11 @@ def record_health(query, health):
         query.health_level = level
 
 
-def gate(user, sql, database, confirm=False, allow_override=True, limit=False, guard=True):
-    """-> (verdict, health). verdict: ok | needs_confirm | needs_approval | override.
-    limit=True (the 'Limit N' tick box) is checked as the limited query MySQL will actually run."""
-    health = analyzer.analyze(sql, database or None, limit=limit, guard=guard)   # guard=False for downloads
+def gate(user, sql, database, confirm=False, allow_override=True, limit=False, guard=True, bound=None):
+    """-> (verdict, health). verdict: ok | needs_confirm | needs_approval | override | unavailable.
+    database is a location; bound = params.bind() result (the plan uses those values; approval covers
+    the SQL as written). limit=True (the 'Limit N' tick box) is checked as the limited query MySQL runs."""
+    health = analyzer.analyze(sql, database or None, limit=limit, guard=guard, bound=bound)   # guard=False: downloads
     if health.get("transient"):
         return UNAVAILABLE, health
     if not is_heavy(health["level"]) or approved_sql(database, sql):
@@ -73,11 +74,15 @@ def request_approval(query, user):
         raise ApprovalError("Only the owner can request approval.")
     if query.status not in (Query.DRAFT, Query.REJECTED):
         raise ApprovalError(f"This query is already {query.get_status_display().lower()}.")
-    health = analyzer.analyze(query.sql, query.database or None)
+    from . import params
+    bound = params.bind_defaults(query)
+    health = analyzer.analyze(query.sql, query.location or None, bound=bound)
     if health.get("transient"):
         raise ApprovalError("Couldn't reach the database to check this query. Try again in a moment.")
-    record_health(query, health)
-    if not is_heavy(health["level"]):
+    if bound is not None or not params.found(query.sql):
+        record_health(query, health)
+    # With parameters but no defaults nothing can be planned yet: requesting approval is allowed.
+    if not is_heavy(health["level"]) and (bound is not None or not params.found(query.sql)):
         raise ApprovalError(f"No approval needed: this query is {health['label']}, so anyone can run it.")
     query.status, query.review_note = Query.PENDING, ""
     query.save(update_fields=["status", "review_note"])

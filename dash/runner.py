@@ -202,12 +202,21 @@ def _read_timeout():
 
 
 def _connect(database=None, read_timeout=None, init_command=None):
-    cfg = dict(settings.TARGET_DB)
+    """database is a location: "<db>" on the Default source or "<source key>::<db>"."""
+    from . import datasources
+    from .models import split_location
+    key, db = split_location(database)
+    try:
+        src = datasources.by_key(key)
+        cfg = datasources.config(src)
+    except datasources.SourceError as e:
+        raise QueryError(str(e), "config")
     if not settings.DEBUG and cfg["user"] == "root":
         # Fail closed: the SQL checks are a safety net, MySQL grants are the real guard.
-        raise QueryError("Refusing to run as MySQL root with DEBUG off. Set MYSQL_USER to a read-only user.")
-    if database:
-        cfg["database"] = database
+        raise QueryError(f"Refusing to run as MySQL root with DEBUG off. Give the “{src.name}” data source a "
+                         "read-only user.", "config")
+    if db:
+        cfg["database"] = db
     try:
         return pymysql.connect(**cfg, connect_timeout=5, charset="utf8mb4", init_command=init_command,
                                read_timeout=read_timeout or META_READ_TIMEOUT, write_timeout=30)
@@ -215,14 +224,15 @@ def _connect(database=None, read_timeout=None, init_command=None):
         raise QueryError(f"Connection failed: {e.args[-1]}", "connect")
 
 
-def _meta(sql, params=()):
-    """Internal metadata lookups (fixed SQL, bound params)."""
-    return _meta_many([(sql, params)])[0]
+def _meta(sql, params=(), source=""):
+    """Internal metadata lookups (fixed SQL, bound params) on one data source."""
+    return _meta_many([(sql, params)], source)[0]
 
 
-def _meta_many(statements):
+def _meta_many(statements, source=""):
     """Several metadata lookups over ONE connection -> list of row lists."""
-    conn = _connect()
+    from .models import location
+    conn = _connect(location(source, ""))
     try:
         out = []
         with conn.cursor() as cur:
@@ -236,14 +246,29 @@ def _meta_many(statements):
         conn.close()
 
 
-def list_databases(refresh=False):
-    if not refresh and (dbs := cache.get("sd:dbs")) is not None:
+def list_databases(refresh=False, source=""):
+    """Databases people may query on one data source (key "" = Default)."""
+    from . import datasources
+    key = f"sd:dbs:{source}"
+    if not refresh and (dbs := cache.get(key)) is not None:
         return dbs
-    allowed = settings.ALLOWED_DATABASES
-    dbs = [r[0] for r in _meta("SHOW DATABASES")
+    try:
+        allowed = datasources.allowed_databases(datasources.by_key(source))
+    except datasources.SourceError as e:
+        raise QueryError(str(e), "config")
+    dbs = [r[0] for r in _meta("SHOW DATABASES", source=source)
            if r[0] not in SYSTEM_DBS and (not allowed or r[0] in allowed)]
-    cache.set("sd:dbs", dbs, settings.SCHEMA_CHECK_SECONDS)  # SHOW DATABASES is cheap: new ones appear fast
+    cache.set(key, dbs, settings.SCHEMA_CHECK_SECONDS)  # SHOW DATABASES is cheap: new ones appear fast
     return dbs
+
+
+def _check_database(database):
+    """database = location; refuses databases that aren't listed for its source."""
+    from .models import split_location
+    key, db = split_location(database)
+    if db and db not in list_databases(source=key):
+        raise QueryError(f"Unknown database: {db}")
+    return key, db
 
 
 def schema_version(database, refresh=False):
@@ -259,6 +284,8 @@ def schema_version(database, refresh=False):
         return ver
     elif not cache.add(f"{key}:lock", 1, 10) and (ver := cache.get(stale_key)) is not None:
         return ver                     # another request is re-checking right now: use the last answer
+    from .models import split_location
+    src_key, plain = split_location(database)
     row = _meta(
         "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s),"
         " (SELECT SUM(CRC32(table_name)) FROM information_schema.tables WHERE table_schema = %s),"
@@ -268,7 +295,7 @@ def schema_version(database, refresh=False):
         "  WHERE table_schema = %s),"
         " (SELECT SUM(CRC32(CONCAT(table_name, '.', index_name, '.', column_name, '.', seq_in_index)))"
         "  FROM information_schema.statistics WHERE table_schema = %s)",
-        (database,) * 6,
+        (plain,) * 6, source=src_key,
     )[0]
     raw = "|".join(str(v) for v in row) + f"|{cache.get(nonce_key, 0)}"
     ver = hashlib.sha1(raw.encode()).hexdigest()[:12]
@@ -285,11 +312,13 @@ def schema(database, refresh=False):
     ver = schema_version(database, refresh)
     if not refresh and isinstance(hit := cache.get(key), dict) and hit.get("ver") == ver:
         return hit["tables"]
+    from .models import split_location
+    src_key, plain = split_location(database)
     out = {}
     rows = _meta(
         "SELECT table_name, column_name FROM information_schema.columns "
         "WHERE table_schema = %s ORDER BY table_name, ordinal_position",
-        (database,),
+        (plain,), source=src_key,
     )
     for table, column in rows:
         out.setdefault(table, []).append(column)
@@ -323,8 +352,7 @@ def guarded_sql(sql, limit=False, guard=True):
 
 def _open(database, timeout_ms):
     """Read-only connection + unbuffered cursor (rows stream instead of all landing in memory)."""
-    if database and database not in list_databases():
-        raise QueryError(f"Unknown database: {database}")
+    _check_database(database)
     # Defence in depth: read-only session + server-side time limit, set as the connection opens.
     conn = _connect(database, read_timeout=_read_timeout(),
                     init_command=f"SET SESSION transaction_read_only = 1, SESSION max_execution_time = {int(timeout_ms)}")
@@ -337,18 +365,25 @@ def _open(database, timeout_ms):
     return conn, cur
 
 
-def _abort(conn, cur=None):
-    """Stop a query whose rows we no longer want. Closing an unbuffered cursor normally would
-    read ALL remaining rows first, so: KILL QUERY from a second connection, then drop the socket."""
+def kill(thread_id, source=""):
+    """KILL QUERY on a data source (from a second connection). Returns True when sent."""
+    from .models import location
     try:
-        killer = _connect()
+        killer = _connect(location(source, ""))
         try:
             with killer.cursor() as k:
-                k.execute("KILL QUERY %s", (conn.thread_id(),))
+                k.execute("KILL QUERY %s", (int(thread_id),))
+            return True
         finally:
             killer.close()
     except (QueryError, pymysql.MySQLError):
-        pass                                  # the socket close below still ends it
+        return False
+
+
+def _abort(conn, cur=None, source=""):
+    """Stop a query whose rows we no longer want. Closing an unbuffered cursor normally would
+    read ALL remaining rows first, so: KILL QUERY from a second connection, then drop the socket."""
+    kill(conn.thread_id(), source)            # the socket close below ends it even if this fails
     conn._force_close()
     # Tell PyMySQL the result is finished, so garbage collection doesn't try to drain the
     # (now closed) socket and print "Exception ignored" warnings.
@@ -360,16 +395,40 @@ def _abort(conn, cur=None):
     conn._result = None
 
 
-def run(sql, database=None, limit=False):
+CANCELLED = 1317           # MySQL: "Query execution was interrupted" (our KILL QUERY)
+
+
+def _register(run_id, conn, source, user_id):
+    if run_id:
+        cache.set(f"sd:running:{run_id}", {"thread": conn.thread_id(), "source": source, "user": user_id},
+                  settings.QUERY_TIMEOUT_MS // 1000 + 60)
+
+
+def cancel(run_id, user):
+    """Stop a running editor query. Only the person who started it (or an admin) may."""
+    info = cache.get(f"sd:running:{run_id}") if run_id else None
+    if not info:
+        return False
+    if info["user"] != user.pk and not user.is_staff:
+        return False
+    cache.set(f"sd:cancelled:{run_id}", 1, 120)
+    return kill(info["thread"], info["source"])
+
+
+def run(sql, database=None, limit=False, args=None, run_id=None, user_id=None):
     """Run one read-only statement and return every row, up to the browser safety cap.
+    args: bound values for %s placeholders (from params.bind). run_id: lets the person cancel it.
     -> {columns, rows, row_count, limited, bytes} or raises ResultTooLarge / QueryError."""
+    from .models import split_location
     own_limit = has_own_limit(check_sql(sql))
     sql = guarded_sql(sql, limit)
     cap, max_bytes = settings.MAX_RESULT_ROWS, settings.MAX_RESULT_MB * 1024 * 1024
     conn, cur = _open(database, settings.QUERY_TIMEOUT_MS)
+    source = split_location(database)[0]
+    _register(run_id, conn, source, user_id)
     rows, size, over = [], 0, None
     try:
-        cur.execute(sql)
+        cur.execute(sql, args)
         columns = unique_columns([d[0] for d in cur.description or []])
         while cur.description and not over:
             batch = cur.fetchmany(2000)
@@ -389,10 +448,14 @@ def run(sql, database=None, limit=False):
             conn.rollback()
     except pymysql.MySQLError as e:
         over = over or "error"
+        if run_id and cache.get(f"sd:cancelled:{run_id}"):
+            raise QueryError("Stopped: you cancelled the query.", "cancelled")
         raise _friendly(e)
     finally:
+        if run_id:
+            cache.delete(f"sd:running:{run_id}")
         if over:
-            _abort(conn, cur)
+            _abort(conn, cur, source)
         else:
             conn.close()
     if over == "rows":
@@ -405,18 +468,19 @@ def run(sql, database=None, limit=False):
             "limited": bool(limit and not own_limit and len(rows) >= settings.LIMIT_ROWS)}
 
 
-def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000, clean=True):
+def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000, clean=True, args=None):
     """Generator for downloads: yields the column list, then lists of rows (JSON-safe when
     clean=True, raw MySQL values otherwise). No row cap.
     The connection is closed (or the query killed) whenever the consumer stops early."""
     sql = check_sql(sql)
     if limit:
         sql = with_row_limit(sql, settings.LIMIT_ROWS)
+    from .models import split_location
     conn, cur = _open(database, timeout_ms or settings.DOWNLOAD_TIMEOUT_MS)
     finished = False
     try:
         try:
-            cur.execute(sql)
+            cur.execute(sql, args)
             yield unique_columns([d[0] for d in cur.description or []])
             while cur.description:
                 rows = cur.fetchmany(batch)
@@ -431,10 +495,10 @@ def stream(sql, database=None, limit=False, timeout_ms=None, batch=2000, clean=T
         if finished:
             conn.close()
         else:
-            _abort(conn, cur)     # error, timeout or the client went away: stop MySQL too
+            _abort(conn, cur, split_location(database)[0])   # error, timeout or the client left: stop MySQL too
 
 
-def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
+def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True, args=None):
     """EXPLAIN FORMAT=JSON for a SELECT/WITH (planned, not executed). Returns (plan, sql_checked)
     or (None, sql_checked) for statements that can't be explained."""
     import json
@@ -443,14 +507,13 @@ def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
     first = re.match(r"\s*([A-Za-z]+)", _mask(checked))
     if not first or first.group(1).upper() not in ("SELECT", "WITH"):
         return None, checked
-    if database and database not in list_databases():
-        raise QueryError(f"Unknown database: {database}")
+    _check_database(database)
     conn = _connect(database, init_command="SET SESSION transaction_read_only = 1, "
                                            f"SESSION max_execution_time = {int(timeout_ms)}")
     try:
         with conn.cursor() as cur:
             cur.execute("START TRANSACTION READ ONLY")
-            cur.execute("EXPLAIN FORMAT=JSON " + checked)
+            cur.execute("EXPLAIN FORMAT=JSON " + checked, args)
             row = cur.fetchone()
             cur.execute("SELECT VERSION()")
             version = cur.fetchone()[0]
@@ -469,12 +532,14 @@ def table_facts(database, table):
     key = f"sd:facts:{database}:{schema_version(database)}:{table}"
     if (facts := cache.get(key)) is not None:
         return facts
+    from .models import split_location
+    src_key, plain = split_location(database)
     info, index_rows = _meta_many([
         ("SELECT table_rows, data_length + index_length FROM information_schema.tables "
-         "WHERE table_schema = %s AND table_name = %s", (database, table)),
+         "WHERE table_schema = %s AND table_name = %s", (plain, table)),
         ("SELECT index_name, column_name, non_unique FROM information_schema.statistics "
-         "WHERE table_schema = %s AND table_name = %s ORDER BY index_name, seq_in_index", (database, table)),
-    ])
+         "WHERE table_schema = %s AND table_name = %s ORDER BY index_name, seq_in_index", (plain, table)),
+    ], src_key)
     if not info:
         return None
     idx = {}

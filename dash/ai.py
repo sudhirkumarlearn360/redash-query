@@ -15,7 +15,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from . import analyzer, runner
-from .models import QueryAnalysis, fingerprint
+from .models import QueryAnalysis, fingerprint, location, split_location
 
 
 class AIError(Exception):
@@ -134,12 +134,13 @@ def _redact(obj):
 
 
 # ---------------------------------------------------------------- context for Claude
-def _columns(schema, table):
-    key = f"sd:cols:{schema}:{runner.schema_version(schema)}:{table}"
+def _columns(src_key, schema, table):
+    loc = location(src_key, schema)
+    key = f"sd:cols:{loc}:{runner.schema_version(loc)}:{table}"
     if (cols := cache.get(key)) is None:
         cols = [{"name": n, "type": t} for n, t in runner._meta(
             "SELECT column_name, column_type FROM information_schema.columns "
-            "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position", (schema, table))]
+            "WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position", (schema, table), source=src_key)]
         cache.set(key, cols, settings.SCHEMA_CACHE_SECONDS)
     return cols
 
@@ -147,7 +148,7 @@ def _columns(schema, table):
 def build_payload(sql, database, health):
     masked, mapping = mask_literals(sql)
     tables = [{"schema": t["schema"], "table": t["table"], "rows": t["rows"], "size_mb": t["size_mb"],
-               "indexes": t["indexes"], "columns": _columns(t["schema"], t["table"])}
+               "indexes": t["indexes"], "columns": _columns(split_location(database or "")[0], t["schema"], t["table"])}
               for t in health.get("tables", [])]
     plan = json.dumps(_redact(health.get("plan", {})))[:30000]
     payload = {
@@ -162,7 +163,7 @@ def build_payload(sql, database, health):
 
 
 # ---------------------------------------------------------------- main entry
-def review(sql, database, user, force=False):
+def review(sql, database, user, force=False, bound=None):
     """Claude's review of one query. Cached per SQL fingerprint + model; daily limit per user."""
     if not enabled():
         raise AIError("AI isn't configured. Add ANTHROPIC_API_KEY to .env.", status=503)
@@ -181,7 +182,7 @@ def review(sql, database, user, force=False):
         raise AIError(f"Daily AI limit reached ({settings.AI_DAILY_LIMIT}). Try again tomorrow.", status=429)
 
     runner.check_sql(sql)                         # never send something we wouldn't run
-    health = analyzer.analyze(sql, database)
+    health = analyzer.analyze(sql, database, bound=bound)
     payload, mapping = build_payload(sql, database, health)
     response = _call_claude(payload)
 

@@ -19,7 +19,7 @@
 .dbrow{display:flex;gap:6px;align-items:stretch}.dbrow select{flex:1;min-width:0}
 .iconbtn{padding:0 10px;background:var(--bg);color:var(--text);border:1px solid var(--border);font-size:16px;line-height:1}
 .iconbtn:hover{border-color:var(--accent);color:var(--accent)}.iconbtn:disabled{opacity:.6;cursor:wait}
-.iconbtn.busy span{display:inline-block;animation:sd-spin .8s linear infinite}
+.iconbtn.busy .ic{animation:sd-spin .8s linear infinite}
 @keyframes sd-spin{to{transform:rotate(360deg)}}
 .tbl{display:flex;align-items:center;gap:4px;padding:3px 4px;border-radius:5px;cursor:pointer}
 .tbl:hover{background:var(--bg)}
@@ -81,6 +81,15 @@ button.secondary{background:transparent;color:var(--accent);border:1px solid var
 kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11px}
 .lim{display:inline-flex;gap:5px;align-items:center;margin:0 6px;font-size:13px;color:var(--text);cursor:pointer}
 .lim input{width:auto;margin:0}
+.params{margin-top:10px;padding:10px 12px;border:1px solid var(--border);border-radius:8px;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end}
+.params .p{display:flex;flex-direction:column;gap:3px;min-width:150px}
+.params .p input,.params .p select{width:auto;min-width:150px}
+.params .p .rng{display:flex;gap:4px;align-items:center}.params .p .rng input{min-width:130px}
+.params details{font-size:12px}.params details summary{cursor:pointer;color:var(--accent);list-style:none}
+.params details summary::-webkit-details-marker{display:none}
+.params .pset{display:grid;gap:4px;margin-top:4px;padding:6px;border:1px dashed var(--border);border-radius:6px;min-width:220px}
+.params .ptitle{font-size:12px;color:var(--muted);flex-basis:100%;margin-bottom:-4px}
+#stop{background:var(--bad);color:var(--card)}
 .addboard{display:flex;gap:8px;flex-wrap:wrap}.addboard select,.addboard input{flex:1;min-width:160px;width:auto}
 </style>
 {% endblock %}
@@ -88,6 +97,10 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 {% block content %}
 <div class="layout{% if readonly %} ro{% endif %}">
   <aside class="card side"{% if readonly %} hidden{% endif %}>
+    <div id="sourceRow"{% if sources|length < 2 %} hidden{% endif %}>
+      <label for="source">Data source</label>
+      <select id="source">{% for s in sources %}<option value="{{ s.key }}" data-id="{{ s.id|default:'' }}">{{ s.name }}</option>{% endfor %}</select>
+    </div>
     <label for="db">Database</label>
     <div class="dbrow">
       <select id="db"><option value="">— choose —</option></select>
@@ -104,11 +117,12 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       <h3><span>{% if obj %}{% if readonly %}{{ obj.name }}{% else %}Edit: {{ obj.name }}{% endif %}{% else %}New query{% endif %}</span>
         {% if obj %}{% with st=obj.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ obj.health_label }}. Only heavy queries (Slow / Will choke) need approval.">{{ st.1 }}{% if st.0 == "approved" and obj.approved_by %} by {{ obj.approved_by|who }}{% endif %}</span>{% endwith %}{% endif %}</h3>
       {% if obj.review_note %}<div class="flash {% if obj.status == 'rejected' %}error{% endif %}">Reviewer note: {{ obj.review_note }}</div>{% endif %}
-      {{ form.non_field_errors }}{{ form.database }}
+      {{ form.non_field_errors }}{{ form.database }}{{ form.data_source }}{{ form.params }}
       <label>Name</label>{{ form.name.errors }}{{ form.name }}
       <p></p>
       <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
       <div class="hint" id="keys"></div>
+      <div id="params" class="params" hidden aria-label="Query parameters"></div>
       <div id="health" class="health" hidden></div>
       <div id="ai" class="ai" hidden></div>
       <p></p>
@@ -119,6 +133,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       </div>
       <p></p>
       <button type="button" id="run">{% icon "play" %}<span id="runLabel">Run</span></button>
+      <button type="button" id="stop" hidden title="Stop the running query (Esc)">{% icon "square" %} Stop</button>
       {% if not readonly %}<label class="lim" title="Optional: return only the first {{ sd_limits.limitRows }} rows. Off = every row (shown page by page).">
         <input type="checkbox" id="limitRows"> Limit {{ sd_limits.limitRows }} <span class="muted" id="ownLimit" hidden>(query has its own LIMIT)</span></label>{% endif %}
       {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">{% icon "stethoscope" %} Check health</button>{% endif %}
@@ -179,6 +194,9 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 {% endblock %}
 
 {% block js %}
+{{ sources|json_script:"sd-sources" }}
+{{ param_types|json_script:"sd-ptypes" }}
+{{ range_tokens|json_script:"sd-rtokens" }}
 <script>
 const IS_READONLY = {{ readonly|yesno:"true,false" }};   // Viewers: run the saved query, nothing else
 // "Add to dashboard": picking "New dashboard…" asks for a name.
@@ -192,6 +210,31 @@ const IS_READONLY = {{ readonly|yesno:"true,false" }};   // Viewers: run the sav
 })();
 const $ = id => document.getElementById(id);
 const dbSel = $("db"), dbField = $("id_database"), tablesEl = $("tables");
+// ---------------------------------------------------------------- data sources
+const srcSel = $("source"), srcField = $("id_data_source");
+const srcKey = () => srcSel ? srcSel.value : "";
+(() => {
+  if (!srcSel) return;
+  const byId = [...srcSel.options].find(o => o.dataset.id && o.dataset.id === (srcField.value || ""));
+  let keep = byId ? byId.value : "";
+  if (!byId && !srcField.value && !{{ obj.pk|default:"null" }}) {
+    try { keep = localStorage.getItem("sd-source") || ""; } catch (e) {}
+  }
+  if ([...srcSel.options].some(o => o.value === keep)) srcSel.value = keep;
+  const syncField = () => {
+    const opt = srcSel.selectedOptions[0];
+    srcField.value = opt && opt.value ? opt.dataset.id : "";     // Default is stored as empty
+  };
+  syncField();
+  srcSel.addEventListener("change", () => {
+    syncField();
+    try { localStorage.setItem("sd-source", srcSel.value); } catch (e) {}
+    dbSel.value = ""; dbField.value = "";
+    loadDbs(false).then(db => loadSchema(db || ""));
+  });
+})();
+
+
 let schema = {};
 
 // ---- Shortcuts: every action is bound to both ⌘ (macOS/iPadOS) and Ctrl (Windows, Linux, ChromeOS…)
@@ -349,7 +392,8 @@ function loadSchema(db, refresh) {
   schema = {}; setHints();
   if (!db) return drawTables();
   tablesEl.innerHTML = '<span class="muted">Loading…</span>';
-  return fetch(`/api/schema/${encodeURIComponent(db)}/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(d => {
+  const qs = new URLSearchParams({source: srcKey()}); if (refresh) qs.set("refresh", "1");
+  return fetch(`/api/schema/${encodeURIComponent(db)}/?${qs}`).then(r => r.json()).then(d => {
     schema = d.error ? {} : d; setHints(); drawTables();
     if (d.error) tablesEl.innerHTML = `<div class="err">${esc(d.error)}</div>`;
   }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load tables. Check the connection and press Refresh (next to the database list).</div>'; });
@@ -359,7 +403,8 @@ dbSel.addEventListener("change", () => loadSchema(dbSel.value));
 
 // Database list. refresh=true re-reads it from MySQL (new/dropped databases) and keeps the selection.
 function loadDbs(refresh) {
-  return fetch(`/api/databases/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(list => {
+  const qs = new URLSearchParams({source: srcKey()}); if (refresh) qs.set("refresh", "1");
+  return fetch(`/api/databases/?${qs}`).then(r => r.json()).then(list => {
     if (list.error) { tablesEl.innerHTML = `<div class="err">${esc(list.error)}</div>`; return null; }
     const keep = dbSel.value || dbField.value || (() => { try { return localStorage.getItem("sd-db"); } catch (e) { return ""; } })() || "";
     dbSel.innerHTML = '<option value="">— choose —</option>' + list.map(d => `<option>${esc(d)}</option>`).join("");
@@ -404,6 +449,115 @@ function rerender() {
 ["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
 
 const READONLY = {{ readonly|yesno:"true,false" }};
+// ---------------------------------------------------------------- parameters: {{ name }} in the SQL
+const PTYPES = JSON.parse(document.getElementById("sd-ptypes").textContent);
+const RTOKENS = JSON.parse(document.getElementById("sd-rtokens").textContent);
+const CAN_DEFINE = !IS_READONLY && {{ editable|yesno:"true,false" }};
+const paramsEl = $("params"), specsField = $("id_params");
+let specs = (() => { try { const v = JSON.parse(specsField.value || "[]"); return Array.isArray(v) ? v : []; } catch (e) { return []; } })();
+const values = {};
+function placeholders(sql) {
+  const clean = sql.replace(/\/\*[\s\S]*?\*\//g, " ").replace(/(^|[^:])--\s.*$|#.*$/gm, "$1");
+  const out = [], re = /\{\{\s*([A-Za-z_][A-Za-z0-9_]{0,40})(?:\.(start|end))?\s*\}\}/g;
+  let m;
+  while ((m = re.exec(clean))) out.push({name: m[1], part: m[2] || ""});
+  return out;
+}
+function syncSpecs() {
+  const found = placeholders(cm.getValue()), names = [...new Set(found.map(f => f.name))];
+  const ranged = new Set(found.filter(f => f.part).map(f => f.name));
+  const before = JSON.stringify(specs);
+  specs = names.map(n => specs.find(s => s.name === n) || {name: n, type: ranged.has(n) ? "daterange" : "text", label: ""});
+  if (JSON.stringify(specs) !== before || paramsEl.dataset.drawn !== names.join(",")) drawParams();
+  specsField.value = JSON.stringify(specs);
+}
+function valueField(sp) {
+  const id = "pv-" + sp.name, v = values[sp.name], dflt = sp.default;
+  const ph = dflt ? `placeholder="${esc(typeof dflt === "string" ? dflt : "")}"` : "";
+  if (sp.type === "number") return `<input type="number" step="any" id="${id}" ${ph} value="${esc(v ?? "")}">`;
+  if (sp.type === "date") return `<input type="date" id="${id}" value="${esc(v ?? "")}">`;
+  if (sp.type === "dropdown") return `<select id="${id}"><option value="">${dflt ? "default: " + esc(dflt) : "— choose —"}</option>` +
+    (sp.options || []).map(o => `<option${v === o ? " selected" : ""}>${esc(o)}</option>`).join("") + "</select>";
+  if (sp.type === "daterange") {
+    const token = typeof v === "string" ? v : (v ? "custom" : "");
+    return `<div class="rng"><select id="${id}" data-range><option value="">${dflt ? "default: " + esc(RTOKENS[dflt] || "custom") : "— choose —"}</option>` +
+      Object.entries(RTOKENS).map(([k, l]) => `<option value="${k}"${token === k ? " selected" : ""}>${esc(l)}</option>`).join("") +
+      `<option value="custom"${token === "custom" ? " selected" : ""}>Custom…</option></select>` +
+      `<input type="date" id="${id}-s" ${token === "custom" ? "" : "hidden"} value="${esc(v && v.start || "")}" aria-label="From">` +
+      `<input type="date" id="${id}-e" ${token === "custom" ? "" : "hidden"} value="${esc(v && v.end || "")}" aria-label="To"></div>`;
+  }
+  return `<input type="text" id="${id}" ${ph} value="${esc(v ?? "")}">`;
+}
+function settingsFor(sp, i) {
+  if (!CAN_DEFINE) return "";
+  const def = sp.type === "daterange"
+    ? `<select data-k="default"><option value="">no default</option>${Object.entries(RTOKENS).map(([k, l]) => `<option value="${k}"${sp.default === k ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`
+    : `<input data-k="default" placeholder="Default value${sp.type === "date" ? " (YYYY-MM-DD or today)" : ""}" value="${esc(typeof sp.default === "string" || typeof sp.default === "number" ? sp.default : "")}">`;
+  return `<details data-i="${i}"><summary>${icon("settings")} Settings</summary><div class="pset">
+    <label>Type <select data-k="type">${Object.entries(PTYPES).map(([k, l]) => `<option value="${k}"${sp.type === k ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+    <label>Label <input data-k="label" value="${esc(sp.label || "")}" placeholder="${esc(sp.name)}"></label>
+    <label>Default ${def}</label>
+    ${sp.type === "dropdown" ? `<label>Options (one per line)<textarea data-k="options" rows="3">${esc((sp.options || []).join("\n"))}</textarea></label>` : ""}
+  </div></details>`;
+}
+function drawParams() {
+  paramsEl.dataset.drawn = specs.map(s => s.name).join(",");
+  paramsEl.hidden = !specs.length;
+  if (!specs.length) { paramsEl.innerHTML = ""; return; }
+  paramsEl.innerHTML = `<div class="ptitle">Parameters</div>` + specs.map((sp, i) =>
+    `<div class="p"><label for="pv-${esc(sp.name)}">${esc(sp.label || sp.name)}</label>${valueField(sp)}${settingsFor(sp, i)}</div>`).join("");
+}
+paramsEl.addEventListener("input", onParamInput);
+paramsEl.addEventListener("change", onParamInput);
+function onParamInput(e) {
+  const t = e.target, set = t.closest("details[data-i]");
+  if (set && t.dataset.k) {                                   // the author changed a definition
+    const sp = specs[+set.dataset.i], k = t.dataset.k;
+    if (k === "options") sp.options = t.value.split(/\n|,/).map(x => x.trim()).filter(Boolean);
+    else if (t.value === "" && k !== "label") delete sp[k]; else sp[k] = t.value;
+    if (k === "type") { delete sp.default; delete values[sp.name]; }
+    specsField.value = JSON.stringify(specs);
+    if (e.type === "change" && (k === "type" || k === "options")) { drawParams(); paramsEl.querySelector(`details[data-i="${set.dataset.i}"]`).open = true; }
+    return;
+  }
+  const field = t.closest(".p"); if (!field) return;
+  const name = specs[[...paramsEl.querySelectorAll(".p")].indexOf(field)].name;
+  const sp = specs.find(s => s.name === name);
+  if (sp.type === "daterange") {
+    const sel = field.querySelector("select[data-range]"), a = field.querySelector(`[id$="-s"]`), b = field.querySelector(`[id$="-e"]`);
+    a.hidden = b.hidden = sel.value !== "custom";
+    values[name] = sel.value === "custom" ? {start: a.value, end: b.value} : sel.value;
+    if (!values[name]) delete values[name];
+  } else {
+    values[name] = t.value;
+    if (t.value === "") delete values[name];
+  }
+}
+const paramValues = () => Object.fromEntries(specs.filter(s => s.name in values).map(s => [s.name, values[s.name]]));
+let specTimer;
+cm.on("change", () => { clearTimeout(specTimer); specTimer = setTimeout(syncSpecs, 250); });
+syncSpecs();
+// everything the server needs to run exactly this: source, database, parameter definitions and values
+const context = () => ({source: srcKey(), database: dbSel.value, param_specs: specs, params: paramValues()});
+
+// ---------------------------------------------------------------- Stop a running query (button or Esc)
+let running = null;
+function setRunning(id) {
+  running = id;
+  $("stop").hidden = !id;
+  $("run").disabled = !!id;
+}
+$("stop").onclick = () => {
+  if (!running) return;
+  $("stop").disabled = true;
+  fetch("{% url 'cancel_run' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+    body: JSON.stringify({run_id: running})}).then(r => r.json()).then(d => { if (!d.ok) toast(d.error || "Couldn't stop it.", true); })
+    .catch(() => toast("Couldn't reach the server to stop the query.", true))
+    .finally(() => { $("stop").disabled = false; });
+};
+document.addEventListener("keydown", e => { if (e.key === "Escape" && running) $("stop").click(); });
+const newRunId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
 let lastRun = null;
 function run(opts) {
   if (READONLY) return runSaved();
@@ -414,9 +568,11 @@ function run(opts) {
   const mark = cm.markText(target.from, target.to, {className: "cm-run-flash"});
   setTimeout(() => mark.clear(), 900);
   out.innerHTML = '<span class="muted">Running…</span>'; $("meta").textContent = "";
+  const runId = newRunId(), ctx = context();
+  setRunning(runId);
   fetch("{% url 'run_adhoc' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: target.text, database: dbSel.value, query_id: {{ obj.pk|default:"null" }},
-                          confirm_risk: confirmed, limit: limitOn()})})
+    body: JSON.stringify({sql: target.text, ...ctx, query_id: {{ obj.pk|default:"null" }},
+                          confirm_risk: confirmed, limit: limitOn(), run_id: runId})})
     .then(r => r.json()).then(d => {
       if (d.needs_confirm) {
         out.innerHTML = '<span class="muted">Not run yet. See the health warning above.</span>';
@@ -432,7 +588,7 @@ function run(opts) {
       lastData = d;
       // Downloads use exactly what was last run (not whatever is typed afterwards).
       if (!d.error || d.code === "too_large") {
-        lastRun = {sql: target.text, database: dbSel.value, limit: limitOn(), confirm_risk: confirmed,
+        lastRun = {sql: target.text, ...ctx, limit: limitOn(), confirm_risk: confirmed,
                    query_id: {{ obj.pk|default:"null" }}};
         downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% url 'download_adhoc' %}", {...lastRun, fmt}, b));
         const sum = $("dlWrap").querySelector("summary");
@@ -446,7 +602,8 @@ function run(opts) {
       $("meta").textContent = d.error ? "" : `${(d.row_count ?? d.rows.length).toLocaleString()} row${d.row_count === 1 ? "" : "s"}` +
         `${d.limited ? " (Limit on)" : ""} · ${ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s"}`;
     })
-    .catch(e => render(out, {error: String(e)}));
+    .catch(e => render(out, {error: String(e)}))
+    .finally(() => setRunning(null));
 }
 const fmtMs = ms => ms == null ? "" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 function showHealth(h, opts) {
@@ -507,7 +664,7 @@ function checkHealth() {
   const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 30000);
   const cantCheck = msg => showHealth({level: "unknown", label: "Can't check", estimate: msg, findings: []});
   fetch("{% url 'analyze' %}", {method: "POST", signal: ctrl.signal, headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: target.text, database: dbSel.value, limit: limitOn()})})
+    body: JSON.stringify({sql: target.text, ...context(), limit: limitOn()})})
     .then(r => r.json().catch(() => ({error: "The server answered " + r.status + "."})))
     .then(h => h.error ? cantCheck(h.error) : showHealth(h))
     .catch(e => cantCheck(e.name === "AbortError" ? "The check took longer than 30 s. Try again." : "Couldn't reach the server. Try again."))
@@ -520,7 +677,7 @@ function analyzeAI(force) {
   el.hidden = false;
   el.innerHTML = '<span class="muted">' + icon("sparkles") + 'Asking Claude to review this query… (usually 10–40 s)</span>';
   fetch("{% url 'analyze_ai' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
-    body: JSON.stringify({sql: target.text, database: dbSel.value, force: force === true})})
+    body: JSON.stringify({sql: target.text, ...context(), force: force === true})})
     .then(r => r.json()).then(showAI).catch(e => { el.innerHTML = `<div class="err">${esc(String(e))}</div>`; });
 }
 function showAI(a) {
@@ -552,13 +709,14 @@ function showAI(a) {
 }
 function runSaved() {
   const out = $("out"); out.innerHTML = '<span class="muted">Running…</span>';
-  fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}").then(r => r.json())
+  const vals = paramValues(), qs = Object.keys(vals).length ? "?p=" + encodeURIComponent(JSON.stringify(vals)) : "";
+  fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}" + qs).then(r => r.json())
     .then(d => {
       if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
       lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
         downloadHint: LIM.download.length ? `<li>Or use <b>${icon("download")}Download</b> to get every row as CSV or Excel.</li>` : ""});
       if (!d.error || d.code === "too_large")
-        downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% if obj %}{% url 'download_saved' obj.pk %}{% endif %}", {fmt}, b));
+        downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% if obj %}{% url 'download_saved' obj.pk %}{% endif %}", {fmt, params: vals}, b));
     })
     .catch(e => render(out, {error: String(e)}));
 }
