@@ -3157,6 +3157,25 @@ class SecurityHardeningTests(TestCase):
         q.save()
         self.assertEqual(approvals.gate(self.ana, q.sql, q.location)[0], approvals.NEEDS_APPROVAL)
 
+    @patch("dash.analyzer.analyze")
+    def test_approval_scope_fails_closed(self, analyze):
+        from . import approvals
+        q = Query.objects.create(name="q", sql="SELECT * FROM big", owner=self.ana, status=Query.APPROVED)
+        q.approved_hash = q.fingerprint
+        q.save()                                                       # no approved level recorded
+        analyze.return_value = {"level": "slow", "label": "", "findings": [], "tables": []}
+        self.assertEqual(approvals.gate(self.ana, q.sql, q.location)[0], approvals.NEEDS_APPROVAL)
+
+    def test_approving_records_the_level_checked_now(self):
+        from . import approvals
+        approver = _person("app@careers360.com", role="Approvers")
+        q = Query.objects.create(name="q", sql="SELECT * FROM big", owner=self.ana, health_level="slow")
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            approvals.request_approval(q, self.ana)
+            approvals.decide(q, approver, "approve", seen_hash=q.fingerprint)
+        q.refresh_from_db()
+        self.assertEqual((q.status, q.approved_level), (Query.APPROVED, "choke"))   # fresh check, not the old "slow"
+
     def test_parameters_need_defaults_before_approval(self):
         from . import approvals
         q = Query.objects.create(name="p", sql="SELECT * FROM big WHERE city = {{ city }}", owner=self.ana,

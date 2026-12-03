@@ -43,11 +43,9 @@ def approved_sql(database, sql):
 def _covers(approved, level):
     """An approval covers values up to as heavy as what the approver saw (not, e.g., 'all years'
     in place of 'last 7 days')."""
-    if not approved.approved_level:
-        return True
     rank = LEVELS + [UNESTIMATED]
     if level not in rank or approved.approved_level not in rank:
-        return True
+        return False                                  # unknown either way: not covered (fail closed)
     return rank.index(level) <= rank.index(approved.approved_level)
 
 
@@ -129,8 +127,13 @@ def decide(query, reviewer, action, note="", seen_hash=""):
     if action == "approve":
         if query.status != Query.PENDING:
             raise ApprovalError("Only pending queries can be approved.")
+        # The level the approver approves: checked now, with the default parameter values.
+        from . import params
+        health = analyzer.analyze(query.sql, query.location or None, bound=params.bind_defaults(query))
+        if health.get("transient") or health.get("level") not in LEVELS + [UNESTIMATED]:
+            raise ApprovalError("Couldn't estimate this query right now, so it can't be approved yet. Try again.")
         query.status, query.approved_hash = Query.APPROVED, query.fingerprint
-        query.approved_level = query.health_level or ""
+        query.approved_level = health["level"]
         query.approved_by, query.approved_at = reviewer, timezone.now()
         _log(query, "approved", reviewer, note)
     elif action == "reject":

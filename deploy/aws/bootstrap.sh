@@ -60,6 +60,9 @@ install -d -m 750 -o root -g "$APP_USER" /etc/simpledash
 
 echo "==> Deploy key (read-only access to a private GitHub repo; root only)"
 KEY=/etc/simpledash/deploy_key
+if [ ! -f "$KEY" ] && [ -f "$BASE/.ssh/id_ed25519" ]; then      # older install: keep the key GitHub knows
+  mv "$BASE/.ssh/id_ed25519" "$KEY" && mv "$BASE/.ssh/id_ed25519.pub" "$KEY.pub"
+fi
 if [ ! -f "$KEY" ]; then
   ssh-keygen -t ed25519 -N "" -C "simpledash@$(hostname)" -f "$KEY" >/dev/null
 fi
@@ -83,7 +86,9 @@ if [ ! -d "$APP/.git" ]; then
   fi
 fi
 git -C "$APP" config core.sshCommand "$GIT_SSH_COMMAND"
-chown -R root:root "$APP" && chmod -R go-w "$APP"
+# Everything under /opt/simpledash belongs to root (also fixes an older install owned by the app user).
+rm -rf "$BASE/.ssh"
+chown -R root:root "$BASE" && chmod -R go-w "$BASE"
 # the app lives in the repo's simple-dash/ folder when the repo holds more than the app
 if [ -f "$APP/simple-dash/manage.py" ]; then SRC="$APP/simple-dash"; else SRC="$APP"; fi
 echo "$SRC" > "$BASE/.src"

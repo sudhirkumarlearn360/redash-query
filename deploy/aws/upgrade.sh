@@ -5,6 +5,15 @@
 set -euo pipefail
 [ "$(id -u)" = 0 ] || { echo "Run with sudo: sudo $0 $*"; exit 1; }
 BASE=/opt/simpledash
+# Root runs git, pip and the venv below, so nothing in $BASE may be changeable by anyone but root
+# (an install from an older bootstrap had the app user own it: run bootstrap.sh again to fix that).
+# Checked with find/stat only: no git command runs before this passes.
+bad=$(find "$BASE" ! -type l \( ! -user root -o -perm /022 \) -print -quit)
+if [ -n "$bad" ]; then
+  echo "Refusing to run: $bad is not owned by root (or is writable by others)."
+  echo "Fix ownership by running deploy/aws/bootstrap.sh again (same command as the first install)."
+  exit 1
+fi
 SRC=$(cat "$BASE/.src" 2>/dev/null || echo "$BASE/app")
 APP_USER=simpledash
 BRANCH="${1:-}"
