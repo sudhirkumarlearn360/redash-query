@@ -79,7 +79,9 @@ class DataSource(models.Model):
     password_encrypted = models.TextField(blank=True, editable=False)
     default_database = models.CharField(max_length=64, blank=True)
     allowed_databases = models.CharField(max_length=1000, blank=True,
-                                         help_text="Comma-separated; empty = every database this login can see.")
+                                         help_text="Comma-separated list shown in the database picker; empty = every database this login can see. "
+                                                   "This is not a security limit: SQL can still name other databases "
+                                                   "(db.table). Restrict access with MySQL GRANTs on this login.")
     active = models.BooleanField(default=True, help_text="Untick to stop all queries on this source.")
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)

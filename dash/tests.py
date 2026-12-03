@@ -442,6 +442,20 @@ class ApprovalTests(TestCase):
         self.q.refresh_from_db()
         self.assertTrue(self.q.is_approved)
 
+    def test_author_of_same_sql_in_another_query_cannot_approve(self):
+        """Approval covers the SQL everywhere, so writing it in your own query (then having it forked
+        and submitted by someone else) must not let you approve it."""
+        from . import approvals
+        own = Query.objects.create(name="approver's", sql=self.q.sql, owner=self.approver, health_level="choke")
+        approvals.on_created(own, self.approver)
+        self.post(self.analyst, f"/query/{self.q.pk}/request-approval/")
+        self.post(self.approver, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+        self.assertEqual(self.q.status, Query.PENDING)
+        self.post(self.approver2, f"/query/{self.q.pk}/decide/", {"action": "approve"})
+        self.q.refresh_from_db()
+        self.assertTrue(self.q.is_approved)
+
     def test_admin_locks_owner_and_audit_log(self):
         from django.contrib.admin.sites import site
         from .admin import QueryAdmin, QueryReviewAdmin
@@ -564,7 +578,9 @@ class AnalyzerTests(TestCase):
     def test_explain_timeout_is_heavy_but_syntax_error_is_not(self):
         from . import analyzer, runner
         from .models import is_heavy
-        for code, heavy in ((3024, True), (1064, False), (None, False)):
+        # 1345/1142: EXPLAIN refused (e.g. no SHOW VIEW) though the SELECT may still run -> fail closed
+        for code, heavy in ((3024, True), (1064, False), (1146, False), (None, False), ("config", False),
+                            (1345, True), (1142, True)):
             from django.core.cache import cache
             cache.clear()
             with patch.object(runner, "explain", side_effect=QueryError("x", code)), \
@@ -2724,6 +2740,9 @@ class QueryFeatureTests(TestCase):
         dashboards.add_widget(board, q)
         self.client.force_login(self.bea)
         self.assertEqual(self.client.post(f"/query/{q.pk}/archive/").status_code, 403)
+        mine = Query.objects.create(name="Viewer's old query", sql="SELECT 1", owner=self.viewer)  # demoted owner
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.post(f"/query/{mine.pk}/archive/").status_code, 403)
         self.client.force_login(self.ana)
         self.client.post(f"/query/{q.pk}/archive/")
         q.refresh_from_db()
@@ -2788,8 +2807,11 @@ class QueryFeatureTests(TestCase):
         gone.save(update_fields=["archived_at"])
         Dashboard.objects.create(name="Revenue board", owner=self.bea)              # bea's draft
         Dashboard.objects.create(name="Revenue public", owner=self.bea, published=True)
-        with patch.object(runner, "schema", return_value={"revenue_daily": ["d"], "users": ["id"]}):
+        with patch.object(runner, "schema", return_value={"revenue_daily": ["d"], "users": ["id"]}), \
+             patch.object(runner, "list_databases", return_value=["sales"]):
             r = self.client.get("/api/search/?q=revenue&db=sales").json()
+            hidden = self.client.get("/api/search/?q=revenue&db=payroll").json()      # not an allowed database
+        self.assertEqual(hidden["tables"], [])
         self.assertEqual([q["name"] for q in r["queries"]], ["Revenue by city"])
         self.assertEqual([d["name"] for d in r["dashboards"]], ["Revenue public"])
         self.assertEqual([t["name"] for t in r["tables"]], ["revenue_daily"])

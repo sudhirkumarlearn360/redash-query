@@ -22,7 +22,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 7   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 8   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -244,6 +244,11 @@ def analyze(sql, database=None, limit=False, guard=True, bound=None):
     return result
 
 
+# EXPLAIN errors that mean the SQL can't run either (syntax, unknown table/column/database/function, ...).
+BROKEN_SQL_ERRORS = {1052, 1054, 1055, 1060, 1064, 1049, 1109, 1111, 1146, 1222, 1241, 1242, 1248, 1305, 1582, 1583,
+                     1630}
+
+
 def _analyze(sql, database, limit=False, guard=True, args=None):
     src_key, _ = split_location(database)
     try:
@@ -256,8 +261,12 @@ def _analyze(sql, database, limit=False, guard=True, args=None):
             return {"level": UNESTIMATED, "label": "Can't check now", "transient": True, "findings": [],
                     "tables": [], "estimate": "Couldn't reach the database to estimate this query, so it is "
                                               "treated as heavy for now. Try again in a moment."}
-        # Syntax errors etc.: not heavy; running it shows MySQL's real error message.
-        return {"level": "unknown", "label": "Can't check", "estimate": str(e), "findings": [], "tables": []}
+        if e.code is None or e.code == "config" or e.code in BROKEN_SQL_ERRORS:
+            # The SQL itself is wrong (or refused): running it fails the same way, with MySQL's real message.
+            return {"level": "unknown", "label": "Can't check", "estimate": str(e), "findings": [], "tables": []}
+        # Anything else (e.g. no SHOW VIEW right on a view) may still run: fail closed, treat it as heavy.
+        return {"level": UNESTIMATED, "label": "Can't estimate", "findings": [], "tables": [],
+                "estimate": f"MySQL couldn't plan this query ({e}), so it is treated as heavy and needs approval."}
     if plan is None:
         return {"level": "fast", "label": "Fast", "estimate": "metadata statement", "findings": [], "tables": []}
 

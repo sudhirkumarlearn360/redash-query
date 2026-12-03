@@ -132,6 +132,11 @@ FLUSH PRIVILEGES;
 
 `root` is refused in production. `manage.py doctor` warns if the login can change data.
 
+**These GRANTs are the real access limit.** A data source's *Allowed databases* field (in Admin) only
+trims the database picker and table search: SQL can still name `otherdb.table`. Grant this login only
+the databases people should read. Keep `SHOW VIEW`: without it a view can't be estimated, so queries on
+it always need approval.
+
 ## 10. Google redirect URI
 In Google Cloud → Google Auth Platform → Clients → your client → **Authorized redirect URIs**,
 add `https://dash.careers360.com/login/google/callback/`.

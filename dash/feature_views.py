@@ -48,8 +48,8 @@ def _set_archived(obj, user, archived):
 @require_POST
 def archive_query(request, pk):
     q = get_object_or_404(Query, pk=pk)
-    if not can_change(request.user, q):
-        return HttpResponseForbidden("Only the owner or an admin can archive this query.")
+    if not (can_change(request.user, q) and _is_analyst(request.user)):
+        return HttpResponseForbidden("Only the owner (with Analyst rights) or an admin can archive this query.")
     restore = request.POST.get("restore") == "1"
     _set_archived(q, request.user, not restore)
     if restore:
@@ -257,6 +257,8 @@ def search(request):
         if "tables" in want and db:
             try:
                 src = datasources.resolve(request.GET.get("source") or None)
+                if db not in runner.list_databases(source=src.key):
+                    raise runner.QueryError("not an allowed database")
                 tables = runner.schema(location(src.key, db))
                 hits = [t for t in tables if term.lower() in t.lower()][:8]
                 out["tables"] = [{"name": t, "db": db, "source": src.key} for t in hits]

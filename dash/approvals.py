@@ -100,7 +100,8 @@ def decide(query, reviewer, action, note="", seen_hash=""):
     last_request = query.reviews.filter(action="requested").first()
     if last_request and last_request.actor_id == reviewer.id:
         raise ApprovalError("You submitted this query, so someone else has to review it.")
-    if query.reviews.filter(sql_hash=query.fingerprint, actor=reviewer, action="edited").exists():
+    # On ANY query: approval covers this SQL everywhere (approved_sql), so the author of a copy can't approve it.
+    if QueryReview.objects.filter(sql_hash=query.fingerprint, actor=reviewer, action="edited").exists():
         raise ApprovalError("You wrote or changed this SQL, so someone else has to review it.")
     if action == "approve":
         if not last_request or last_request.sql_hash != query.fingerprint:
