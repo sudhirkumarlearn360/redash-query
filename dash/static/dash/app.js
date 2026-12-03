@@ -1,0 +1,226 @@
+// Simple Dash shared scripts: theme, CSRF, signed-out banner, result table, charts, downloads.
+// CSRF token read at request time: signing in again (in another tab) issues a new one.
+Object.defineProperty(window, "CSRF", {get() {
+  const m = document.cookie.match(/(?:^|;\s*)csrftoken=([^;]+)/);
+  return m ? decodeURIComponent(m[1]) : ((document.querySelector("meta[name=csrf-token]") || {}).content || "");
+}});
+// Same for plain forms (Save, Publish…): use the current token when they're sent.
+document.addEventListener("submit", e => {
+  e.target.querySelectorAll("input[name=csrfmiddlewaretoken]").forEach(i => { i.value = CSRF; });
+}, true);
+// Signed out mid-work (session ended / access turned off): every API call returns 401 JSON.
+(() => {
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    const r = await realFetch(...args);
+    if (r.status === 401) r.clone().json().then(d => {
+      if (d && d.code === "signed_out") {
+        const b = document.getElementById("signedOut");
+        if (b) { if (d.login) document.getElementById("signInAgain").href = d.login; b.hidden = false; }
+      }
+    }).catch(() => {});
+    return r;
+  };
+})();
+// ---- theme: Auto (OS) -> Light -> Dark
+const THEMES = {auto: "🌓 Auto", light: "☀️ Light", dark: "🌙 Dark"};
+const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+function chartColors() {
+  if (!window.Chart) return;
+  Chart.defaults.color = cssVar("--muted");
+  Chart.defaults.borderColor = cssVar("--border");
+  Object.values(Chart.instances).forEach(c => c.update("none"));
+}
+function setTheme(t) {
+  if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+  else { delete document.documentElement.dataset.theme; t = "auto"; }
+  try { localStorage.setItem("sd-theme", t); } catch (e) {}
+  const b = document.getElementById("themeBtn"); if (b) b.textContent = THEMES[t];
+  chartColors();
+}
+(() => {
+  let t = "auto"; try { t = localStorage.getItem("sd-theme") || "auto"; } catch (e) {}
+  const b = document.getElementById("themeBtn");
+  b.textContent = THEMES[t] || THEMES.auto;
+  b.addEventListener("click", () => {
+    const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
+    setTheme(order[(order.indexOf(cur) + 1) % 3]);
+  });
+  const mq = window.matchMedia && matchMedia("(prefers-color-scheme: dark)");   // OS switch in Auto
+  if (mq && mq.addEventListener) mq.addEventListener("change", chartColors);
+  chartColors();
+})();
+function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
+const LIM = JSON.parse(document.getElementById("sd-limits").textContent);
+const nf = n => Number(n).toLocaleString();
+const isNull = v => v === null || v === undefined;
+function cellHtml(v) { return isNull(v) ? '<span class="null">NULL</span>' : esc(v); }
+function asNum(v) {
+  if (typeof v === "number") return v;
+  if (typeof v === "string" && /^\s*-?\d+(\.\d+)?(e[+-]?\d+)?\s*$/i.test(v)) return Number(v);
+  return NaN;
+}
+// Numbers (and numeric strings, incl. big integers sent as strings) sort numerically; text naturally.
+function cmpVals(a, b) {
+  if (typeof a === "string" && typeof b === "string" && /^-?\d{16,}$/.test(a) && /^-?\d{16,}$/.test(b)) {
+    const x = BigInt(a), y = BigInt(b); return x < y ? -1 : x > y ? 1 : 0;
+  }
+  const x = asNum(a), y = asNum(b);
+  if (!isNaN(x) && !isNaN(y)) return x - y;
+  if (isNaN(x) !== isNaN(y)) return isNaN(x) ? 1 : -1;          // numbers before text
+  return String(a).localeCompare(String(b), undefined, {numeric: true, sensitivity: "base"});
+}
+// Paged, sortable result table (like Redash). Only the visible page is in the DOM.
+function renderTable(box, data, opts) {
+  const cols = data.columns, rows = data.rows, sizes = [10, 25, 50, 100, 250];
+  const st = {page: 0, size: opts.pageSize || 25, col: -1, dir: 1};
+  let order = rows.map((_, i) => i);
+  function sortNow() {
+    order = rows.map((_, i) => i);
+    if (st.col < 0) return;
+    const c = st.col, d = st.dir;
+    order.sort((i, j) => {
+      const a = rows[i][c], b = rows[j][c];
+      if (isNull(a) || isNull(b)) return isNull(a) === isNull(b) ? i - j : (isNull(a) ? 1 : -1);  // NULLs last
+      return d * cmpVals(a, b) || i - j;                                                         // stable
+    });
+  }
+  function pageButtons(cur, last) {
+    const want = new Set([0, last, cur - 2, cur - 1, cur, cur + 1, cur + 2].filter(p => p >= 0 && p <= last));
+    const list = [...want].sort((a, b) => a - b), out = [];
+    list.forEach((p, k) => { if (k && p - list[k - 1] > 1) out.push('<span class="muted">…</span>');
+      out.push(`<button type="button" data-p="${p}" class="${p === cur ? "on" : ""}">${p + 1}</button>`); });
+    return out.join("");
+  }
+  function draw() {
+    const total = order.length, last = Math.max(0, Math.ceil(total / st.size) - 1);
+    st.page = Math.max(0, Math.min(st.page, last));
+    const start = st.page * st.size, end = Math.min(start + st.size, total);
+    let h = '<div class="tbl-wrap"><table class="result"><thead><tr>' + cols.map((c, i) =>
+      `<th data-c="${i}" class="sort${i === st.col ? (st.dir > 0 ? " asc" : " desc") : ""}" title="Sort by ${esc(c)}">${esc(c)}</th>`
+    ).join("") + "</tr></thead><tbody>";
+    for (let k = start; k < end; k++) h += "<tr>" + rows[order[k]].map(v => "<td>" + cellHtml(v) + "</td>").join("") + "</tr>";
+    h += "</tbody></table></div>";
+    h += '<div class="pager2">' + (total
+      ? `<span class="muted">${nf(start + 1)}–${nf(end)} of ${nf(total)} row${total === 1 ? "" : "s"}</span>`
+      : '<span class="muted">0 rows</span>');
+    if (last > 0) h += `<button type="button" data-p="0" title="First page"${st.page ? "" : " disabled"}>«</button>` +
+      `<button type="button" data-p="${st.page - 1}" title="Previous"${st.page ? "" : " disabled"}>‹</button>` + pageButtons(st.page, last) +
+      `<button type="button" data-p="${st.page + 1}" title="Next"${st.page < last ? "" : " disabled"}>›</button>` +
+      `<button type="button" data-p="${last}" title="Last page"${st.page < last ? "" : " disabled"}>»</button>`;
+    if (total > sizes[0]) h += `<label class="muted psz">Rows per page <select class="psize">${sizes.map(n =>
+      `<option${n === st.size ? " selected" : ""}>${n}</option>`).join("")}</select></label>`;
+    box.innerHTML = h + "</div>";
+  }
+  box.addEventListener("click", e => {
+    const th = e.target.closest("th[data-c]");
+    if (th) {
+      const c = +th.dataset.c;
+      if (st.col !== c) { st.col = c; st.dir = 1; } else if (st.dir === 1) st.dir = -1; else st.col = -1;
+      sortNow(); st.page = 0; draw(); return;
+    }
+    const b = e.target.closest("button[data-p]");
+    if (b && !b.disabled) { st.page = +b.dataset.p; draw(); }
+  });
+  box.addEventListener("change", e => {
+    if (!e.target.classList.contains("psize")) return;
+    const first = st.page * st.size; st.size = +e.target.value; st.page = Math.floor(first / st.size); draw();
+  });
+  draw();
+}
+// ---- downloads: build on the server, fetch, check every byte arrived, then save.
+function dlName(h) {
+  let m = /filename\*=UTF-8''([^;]+)/i.exec(h || "");
+  if (m) { try { return decodeURIComponent(m[1]); } catch (e) {} }
+  m = /filename="?([^";]+)"?/i.exec(h || "");
+  return m ? m[1] : "download";
+}
+let toastTimer;
+function toast(msg, bad) {
+  let t = document.getElementById("toast");
+  if (!t) { t = document.createElement("div"); t.id = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = msg; t.className = bad ? "bad" : ""; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, bad ? 9000 : 5000);
+}
+async function downloadFile(url, body, btn) {
+  const label = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "Preparing…"; }
+  toast("Preparing your download… large results can take a while.");
+  try {
+    const r = await fetch(url, {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+                                body: JSON.stringify(body)});
+    if (!r.ok) {
+      let m = r.statusText || ("Error " + r.status);
+      try { m = (await r.json()).error || m; } catch (e) {}
+      toast(m, true); return;
+    }
+    const blob = await r.blob();                    // rejects if the connection breaks mid-way
+    const want = +r.headers.get("Content-Length");
+    if (want && blob.size !== want) throw new Error("incomplete");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = dlName(r.headers.get("Content-Disposition"));
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    const rows = r.headers.get("X-Row-Count");
+    toast(`Downloaded ${a.download}${rows ? " · " + nf(rows) + " rows" : ""}`);
+  } catch (e) {
+    toast("The download failed partway, so nothing was saved. Try again.", true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = label; }
+  }
+}
+// ⬇ Download menu. onPick(fmt, button) does the request. Empty when the user can't download.
+function downloadMenu(holder, onPick) {
+  if (!holder || !LIM.download.length) return;
+  holder.innerHTML = '<details class="dl"><summary title="Download every row">⬇ Download</summary><div class="dl-menu">' +
+    LIM.download.map(([k, label]) => `<button type="button" data-fmt="${k}">${esc(label)}</button>`).join("") + "</div></details>";
+  holder.onclick = e => {
+    const b = e.target.closest("button[data-fmt]"); if (!b) return;
+    onPick(b.dataset.fmt, b).finally(() => { const d = holder.querySelector("details"); if (d) d.open = false; });
+  };
+}
+document.addEventListener("click", e => {             // close open menus when clicking elsewhere
+  document.querySelectorAll("details.dl[open]").forEach(d => { if (!d.contains(e.target)) d.open = false; });
+});
+function tooLarge(el, data, opts) {
+  el.innerHTML = `<div class="toolarge"><b>${esc(data.error)}</b>
+    <div>Nothing was cut off. Choose how to continue:</div><ul>
+    <li>Filter it (<code>WHERE</code>) or aggregate it (<code>GROUP BY</code>), so fewer rows come back.</li>
+    <li>Add a <code>LIMIT</code>${opts.onLimit ? `, or <button type="button" class="tl-limit">Run with Limit ${nf(data.limit_rows || LIM.limitRows)}</button>` : ""}</li>
+    ${opts.downloadHint || ""}</ul></div>`;
+  const b = el.querySelector(".tl-limit"); if (b) b.onclick = opts.onLimit;
+}
+function render(el, data, chart, x, y, opts){
+  opts = opts || {};
+  // free the old chart before drawing again (refreshes would otherwise keep every chart in memory)
+  if (window.Chart) el.querySelectorAll("canvas").forEach(c => { const old = Chart.getChart(c); if (old) old.destroy(); });
+  el.innerHTML = "";
+  if (data.code === "too_large") return tooLarge(el, data, opts);
+  if (data.error){ el.innerHTML = '<div class="err">'+esc(data.error)+'</div>'; return; }
+  const cols = data.columns || [], rows = data.rows || [];
+  if (!cols.length) { el.innerHTML = '<div class="muted">Statement ran. It returned no rows.</div>'; return; }
+  const xi = Math.max(cols.indexOf(x),0), yi = cols.indexOf(y) >= 0 ? cols.indexOf(y) : (cols.length > 1 ? 1 : 0);
+  const notes = [];
+  if (data.limited) notes.push(`Showing the first ${nf(LIM.limitRows)} rows because “Limit” is on. Untick it to get every row.`);
+  if (rows.length > LIM.hintRows) notes.push(`Large result: ${nf(rows.length)} rows, shown page by page.`);
+  const yNumeric = rows.some(r => !isNaN(asNum(r[yi])));
+  if (chart !== "table" && chart !== "number" && rows.length && !yNumeric) {
+    notes.push(`“${cols[yi]}” has no numbers to chart, so a table is shown. Pick a numeric Y column.`);
+    chart = "table";
+  }
+  if (["bar", "line", "pie"].includes(chart) && rows.length > 5000) notes.push(`Charting ${nf(rows.length)} points is hard to read. Aggregate with GROUP BY.`);
+  if (chart === "pie" && rows.length > 50) notes.push(`${nf(rows.length)} slices in a pie is hard to read. Group the small ones together.`);
+  if (notes.length) el.insertAdjacentHTML("beforeend", '<div class="notes">' + notes.map(n => '<div class="muted">ℹ️ ' + esc(n) + '</div>').join("") + '</div>');
+  if (chart === "number"){ el.insertAdjacentHTML("beforeend", '<div class="num">'+(rows[0] ? cellHtml(rows[0][yi]) : "—")+'</div>'); }
+  else if (chart === "table" || !rows.length){
+    const box = document.createElement("div"); el.appendChild(box); renderTable(box, {columns: cols, rows}, opts);
+  } else {
+    const c = document.createElement("canvas"); el.appendChild(c);
+    // colours are functions, so a theme switch re-reads them on chart.update()
+    const muted = () => cssVar("--muted"), line = () => cssVar("--border"), axis = {ticks: {color: muted}, grid: {color: line}, border: {color: line}};
+    new Chart(c, {type: chart, data: {labels: rows.map(r=>r[xi]),
+      datasets: [{label: cols[yi], data: rows.map(r=>asNum(r[yi])), ...(chart === "pie" ? {borderColor: () => cssVar("--card")} : {})}]},
+      options: {responsive: true, scales: chart === "pie" ? {} : {x: axis, y: axis},
+                plugins: {legend: {display: chart === "pie", labels: {color: muted}}}}});
+  }
+}

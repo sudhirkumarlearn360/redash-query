@@ -21,7 +21,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 6   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 7   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -232,7 +232,8 @@ def analyze(sql, database=None, limit=False, guard=True):
     result = cache.get(key)
     if result is None:
         result = _analyze(sql, database, bool(limit), bool(guard))
-        cache.set(key, result, settings.SCHEMA_CACHE_SECONDS)
+        if not result.get("transient"):          # a database hiccup must not be remembered
+            cache.set(key, result, settings.SCHEMA_CACHE_SECONDS)
     result = dict(result)
     result["history"] = _history(fp)
     return result
@@ -245,6 +246,10 @@ def _analyze(sql, database, limit=False, guard=True):
         if e.code == runner.ER_QUERY_TIMEOUT:      # even planning is too slow: don't guess "fast"
             label, estimate = LABELS[UNESTIMATED]
             return {"level": UNESTIMATED, "label": label, "estimate": estimate, "findings": [], "tables": []}
+        if e.code in runner.TRANSIENT_ERRORS:      # busy / unreachable: fail closed, check again next time
+            return {"level": UNESTIMATED, "label": "Can't check now", "transient": True, "findings": [],
+                    "tables": [], "estimate": "Couldn't reach the database to estimate this query, so it is "
+                                              "treated as heavy for now. Try again in a moment."}
         # Syntax errors etc.: not heavy; running it shows MySQL's real error message.
         return {"level": "unknown", "label": "Can't check", "estimate": str(e), "findings": [], "tables": []}
     if plan is None:

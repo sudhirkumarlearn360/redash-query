@@ -39,8 +39,6 @@ class Query(models.Model):
     chart = models.CharField(max_length=10, choices=CHARTS, default="table")
     x_col = models.CharField("X / label column", max_length=100, blank=True)
     y_col = models.CharField("Y / value column", max_length=100, blank=True)
-    on_dashboard = models.BooleanField(default=True)
-    position = models.PositiveIntegerField(default=0)
     updated = models.DateTimeField(auto_now=True)
 
     status = models.CharField(max_length=10, choices=STATUSES, default=DRAFT, db_index=True)
@@ -53,8 +51,10 @@ class Query(models.Model):
     health_checked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        ordering = ["position", "id"]
+        ordering = ["name", "id"]
         verbose_name_plural = "queries"
+        indexes = [models.Index(fields=["status", "approved_hash"], name="query_status_hash"),
+                   models.Index(fields=["-updated"], name="query_updated")]
         permissions = [
             ("run_adhoc", "Can run SQL in the editor"),
             ("approve_query", "Can approve queries"),
@@ -148,7 +148,7 @@ class QueryReview(AppendOnlyModel):
     sql_hash = models.CharField(max_length=64, blank=True)
     analysis = models.ForeignKey("QueryAnalysis", null=True, blank=True, on_delete=models.SET_NULL,
                                  help_text="AI review produced when approval was requested")
-    created = models.DateTimeField(auto_now_add=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
 
     class Meta:
         ordering = ["-created"]
@@ -193,6 +193,8 @@ class QueryRun(AppendOnlyModel):
 
     class Meta:
         ordering = ["-created"]
+        indexes = [models.Index(fields=["sql_hash", "ok", "created"], name="run_hash_ok_created"),
+                   models.Index(fields=["user", "created"], name="run_user_created")]
 
 
 class Dashboard(models.Model):
@@ -211,6 +213,7 @@ class Dashboard(models.Model):
 
     class Meta:
         ordering = ["name", "id"]
+        indexes = [models.Index(fields=["published", "name"], name="dashboard_published_name")]
 
     def __str__(self):
         return self.name
@@ -271,6 +274,7 @@ class DownloadLog(AppendOnlyModel):
 
     class Meta:
         ordering = ["-created"]
+        indexes = [models.Index(fields=["user", "created"], name="download_user_created")]
 
 
 # ---------------------------------------------------------------- sign-in (Google SSO only)

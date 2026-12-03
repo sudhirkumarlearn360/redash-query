@@ -10,6 +10,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.utils import timezone
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Count, Q
 from django.urls import reverse
 from django.contrib import messages
@@ -34,6 +35,12 @@ def _json_body(request):
     except (ValueError, UnicodeDecodeError):
         return None
     return body if isinstance(body, dict) else None
+
+
+def _unavailable(health=None):
+    """The database couldn't be reached to check the query: say so (503), don't run anything."""
+    return JsonResponse({"error": "Couldn't reach the database to check this query. Try again in a moment.",
+                         "code": "unavailable", "health": analyzer.public(health) if health else None}, status=503)
 
 
 def _too_large(e, health):
@@ -171,7 +178,7 @@ def board(request, pk):
         "widgets": [(w, ok, WidgetForm(instance=w, prefix=f"w{w.pk}") if editing else None) for w, ok in widgets],
         "form": DashboardForm(instance=board) if editing else None,
         "addable": dashboards.addable_queries(request.user) if editing else [],
-        "widths": Widget.WIDTHS, "charts": Query.CHARTS,
+        "widths": Widget.WIDTHS,
     })
 
 
@@ -403,18 +410,25 @@ def edit(request, pk=None):
     form = QueryForm(request.POST or None, instance=obj if editable else None,
                      initial=initial if editable else QueryForm(instance=obj).initial)
     if request.method == "POST" and form.is_valid():
-        q = form.save(commit=False)
-        if not editable:
-            q.pk = None
-        if not q.owner_id or not editable:
-            q.owner = request.user
-        q.save()
         if editable and obj:
-            approvals.on_saved(q, old_fp, request.user)
+            with transaction.atomic():
+                # Lock the row and write only what the form edits: approval fields change only through
+                # the approval workflow, so a decision made meanwhile is never overwritten.
+                q = Query.objects.select_for_update().get(pk=obj.pk)
+                old_fp = q.fingerprint
+                for field in QueryForm.Meta.fields:
+                    setattr(q, field, form.cleaned_data[field])
+                q.save(update_fields=QueryForm.Meta.fields + ["updated"])
+                approvals.on_saved(q, old_fp, request.user)
         else:
+            q = form.save(commit=False)
+            q.pk = None
+            q.owner = request.user
+            q.status, q.approved_hash, q.approved_by, q.approved_at = Query.DRAFT, "", None, None
+            q.save()
             approvals.on_created(q, request.user)
         health = analyzer.analyze(q.sql, q.database or None)
-        approvals.record_health(q, health["level"])
+        approvals.record_health(q, health)
         if q.blocked:
             messages.warning(request, f"Saved “{q.name}”. It is a heavy query ({health['label']}): "
                                       "request approval below before anyone can run it.")
@@ -478,7 +492,10 @@ def approvals_page(request):
     for q in Query.objects.filter(status=Query.PENDING).select_related("owner").order_by("updated"):
         # built-in check is cached; AI review was stored when approval was requested
         q.health = analyzer.public(analyzer.analyze(q.sql, q.database or None))
-        approvals.record_health(q, q.health["level"])
+        if q.health.get("transient"):
+            q.health_level = q.health_level or "unestimated"   # keep listing it; can't check right now
+        elif q.health["level"] != "unknown":
+            q.health_level = q.health["level"]                  # for this page only: no write on GET
         if not q.heavy:
             continue                       # light queries need no approval (left over from the old rule)
         pending.append(q)
@@ -495,8 +512,10 @@ def delete(request, pk):
     q = get_object_or_404(Query, pk=pk)
     if not can_change(request.user, q):
         return HttpResponseForbidden("Only the owner or an admin can delete this query.")
+    name = q.name
     q.delete()
-    return redirect("dashboards")
+    messages.success(request, f"Deleted “{name}”.")
+    return redirect("queries")
 
 
 @login_required
@@ -513,10 +532,12 @@ def run_adhoc(request):
     # Health gate: EXPLAIN first (cheap, cached). Heavy queries need approval (approvers: a confirm).
     limit = body.get("limit") is True
     verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit)
-    if query_id:
+    if verdict == approvals.UNAVAILABLE:
+        return _unavailable(health)
+    if query_id and not limit:            # a 'Limit N' run says nothing about the full query's cost
         saved = Query.objects.get(pk=query_id)
         if saved.fingerprint == fingerprint(db, sql):
-            approvals.record_health(saved, health["level"])
+            approvals.record_health(saved, health)
     health = analyzer.public(health)
     if verdict == approvals.NEEDS_CONFIRM:
         return JsonResponse({"needs_confirm": True, "health": health,
@@ -552,26 +573,40 @@ def run_adhoc(request):
 def run_saved(request, pk):
     """Dashboard cards: cached per query version, so page loads don't hit MySQL every time."""
     q = get_object_or_404(Query, pk=pk)
+    # The approval state is part of the key: a revoke (or new approval) never reuses an old result.
+    key = f"sd:result:{q.pk}:{q.fingerprint}:{q.status}:{(q.approved_hash or '-')[:12]}"
+    # ↻ re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
+    forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}", 1, 15)
+    if not forced and (data := cache.get(key)) is not None:
+        return JsonResponse(data)          # already ran (it passed the approval gate when it did)
     verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False)
-    approvals.record_health(q, health["level"])
+    if verdict == approvals.UNAVAILABLE:
+        return _unavailable(health)
+    approvals.record_health(q, health)
     if verdict != approvals.OK:
         return JsonResponse({"needs_approval": True, "code": "needs_approval", "health": analyzer.public(health),
                              "error": f"Heavy query ({health['label']}): it runs once an approver approves it."},
                             status=409)
-    key = f"sd:result:{q.pk}:{q.fingerprint}"
-    # ↻ re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
-    forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}", 1, 15)
-    data = None if forced else cache.get(key)
-    if data is None:
-        try:
-            data = runner.run(q.sql, q.database or None)
-        except runner.ResultTooLarge as e:
-            return _too_large(e, None)
-        except runner.QueryError as e:
-            return JsonResponse({"error": str(e)}, status=400)
-        data["fetched_at"] = timezone.now().isoformat()
-        if data.pop("bytes", 0) <= settings.RESULT_CACHE_MAX_MB * 1024 * 1024:   # don't bloat the cache
-            cache.set(key, data, settings.RESULT_CACHE_SECONDS)
+    # Single flight: when many viewers open the dashboard at once, one request runs the query and
+    # the others wait for its result instead of sending the same SQL to MySQL N times.
+    lock = f"sd:run-lock:{key}"
+    if not cache.add(lock, 1, settings.QUERY_TIMEOUT_MS // 1000 + 15):
+        deadline = time.monotonic() + settings.QUERY_TIMEOUT_MS / 1000 + 5
+        while time.monotonic() < deadline and cache.get(lock) is not None:
+            time.sleep(0.3)
+            if (data := cache.get(key)) is not None:
+                return JsonResponse(data)
+    try:
+        data = runner.run(q.sql, q.database or None)
+    except runner.ResultTooLarge as e:
+        return _too_large(e, None)
+    except runner.QueryError as e:
+        return JsonResponse({"error": str(e)}, status=400)
+    finally:
+        cache.delete(lock)
+    data["fetched_at"] = timezone.now().isoformat()
+    if data.pop("bytes", 0) <= settings.RESULT_CACHE_MAX_MB * 1024 * 1024:   # don't bloat the cache
+        cache.set(key, data, settings.RESULT_CACHE_SECONDS)
     return JsonResponse(data)
 
 
@@ -628,13 +663,28 @@ def _download_slot(user):
     return release
 
 
+def _download_rate_ok(user):
+    """DOWNLOAD_RATE_PER_HOUR per user. The log gives the last hour; an atomic counter stops several
+    simultaneous requests from all slipping under the limit at once."""
+    rate = settings.DOWNLOAD_RATE_PER_HOUR
+    if DownloadLog.objects.filter(user=user, created__gte=timezone.now() - timedelta(hours=1)).count() >= rate:
+        return False
+    key = f"sd:dl-rate:{user.pk}:{int(time.time() // 3600)}"
+    cache.add(key, 0, 3700)
+    try:
+        started = cache.incr(key)
+    except ValueError:
+        cache.set(key, 1, 3700)
+        started = 1
+    return started <= rate
+
+
 def _download(request, sql, database, fmt, limit=False, query=None, name="query"):
     """Build the full result into a temp file, then send it with an exact Content-Length, so a
     download arrives complete or fails visibly. Every attempt is logged."""
     if fmt not in export.FORMATS or (fmt == "xlsx" and not export.xlsx_available()):
         return JsonResponse({"error": "Pick CSV, Excel, JSON, HTML or TSV."}, status=400)
-    since = timezone.now() - timedelta(hours=1)
-    if DownloadLog.objects.filter(user=request.user, created__gte=since).count() >= settings.DOWNLOAD_RATE_PER_HOUR:
+    if not _download_rate_ok(request.user):
         return JsonResponse({"error": f"Download limit reached ({settings.DOWNLOAD_RATE_PER_HOUR} per hour). "
                                       "Try again later."}, status=429)
     release = _download_slot(request.user)
@@ -686,6 +736,8 @@ def download_adhoc(request):
     # Gate exactly what the download runs: no browser cap, so no 'LIMIT 100001' in the plan either.
     verdict, health = approvals.gate(request.user, sql, db, confirm=body.get("confirm_risk") is True, limit=limit,
                                      guard=False)
+    if verdict == approvals.UNAVAILABLE:
+        return _unavailable(health)
     if verdict in (approvals.NEEDS_APPROVAL, approvals.NEEDS_CONFIRM):
         return JsonResponse({"error": "Heavy query: it needs approval before it can run or be downloaded.",
                              verdict: True, "health": analyzer.public(health)}, status=409)
@@ -701,6 +753,8 @@ def download_saved(request, pk):
     if not request.user.has_perm("dash.download_data"):
         return JsonResponse({"error": "You don't have permission to download data."}, status=403)
     verdict, health = approvals.gate(request.user, q.sql, q.database, allow_override=False, guard=False)
+    if verdict == approvals.UNAVAILABLE:
+        return _unavailable(health)
     if verdict != approvals.OK:
         return JsonResponse({"error": f"Heavy query ({health['label']}): it can be downloaded once an approver "
                                       "approves it.", "needs_approval": True}, status=409)

@@ -1,0 +1,7 @@
+{
+  "name": "simpledash-e2e",
+  "private": true,
+  "description": "Browser tests for Simple Dash (system Chrome via playwright-core). See docs/LOCAL_TESTING.md.",
+  "scripts": {"test": "node run.js"},
+  "dependencies": {"playwright-core": "1.49.1"}
+}

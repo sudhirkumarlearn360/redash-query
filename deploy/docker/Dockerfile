@@ -16,8 +16,9 @@ COPY --from=build /venv /venv
 COPY --chown=simpledash:simpledash . /app
 WORKDIR /app
 ENV PATH=/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
-    STATIC_ROOT=/data/static DOWNLOAD_TMP_DIR=/data/tmp TMPDIR=/data/tmp GUNICORN_BIND=0.0.0.0:8000 \
-    FORWARDED_ALLOW_IPS=*
+    STATIC_ROOT=/data/static DOWNLOAD_TMP_DIR=/data/tmp TMPDIR=/data/tmp GUNICORN_BIND=0.0.0.0:8000
+# Forwarded headers (X-Forwarded-Proto/For) are trusted by Django only when BEHIND_TLS_PROXY=1, and the
+# port must be reachable only from the ALB (security group). gunicorn itself trusts no forwarders.
 USER simpledash
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s CMD curl -fs http://127.0.0.1:8000/healthz || exit 1

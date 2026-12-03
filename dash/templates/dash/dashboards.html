@@ -36,5 +36,5 @@
   <p class="muted">{% if search %}No dashboards match “{{ search }}”.{% elif can_create %}No dashboards yet. Name one above, or open a saved query and use <b>Add to dashboard</b>.{% else %}Nothing published yet.{% endif %}</p>
 {% endfor %}
 </div>
-{% include "dash/_pager.html" %}
+{% include "dash/_pager.html" with prev_label="Previous" next_label="Next" %}
 {% endblock %}

@@ -13,6 +13,7 @@
 <style>
 .layout{display:grid;grid-template-columns:270px 1fr;gap:16px;align-items:start}
 @media(max-width:800px){.layout{grid-template-columns:1fr}}
+.layout.ro{grid-template-columns:1fr}
 .side{position:sticky;top:12px;max-height:calc(100vh - 90px);display:flex;flex-direction:column;gap:8px}
 .tables{overflow:auto;flex:1;font-size:13px}
 .dbrow{display:flex;gap:6px;align-items:stretch}.dbrow select{flex:1;min-width:0}
@@ -85,8 +86,8 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 {% endblock %}
 
 {% block content %}
-<div class="layout">
-  <aside class="card side">
+<div class="layout{% if readonly %} ro{% endif %}">
+  <aside class="card side"{% if readonly %} hidden{% endif %}>
     <label>Database</label>
     <div class="dbrow">
       <select id="db"><option value="">— choose —</option></select>
@@ -179,6 +180,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 
 {% block js %}
 <script>
+const IS_READONLY = {{ readonly|yesno:"true,false" }};   // Viewers: run the saved query, nothing else
 // "Add to dashboard": picking "New dashboard…" asks for a name.
 (() => {
   const pick = document.getElementById("boardPick"), name = document.getElementById("newBoardName");
@@ -224,7 +226,10 @@ document.addEventListener("keydown", e => {
   else if (e.key.toLowerCase() === "s") { e.preventDefault(); save(); }
 });
 
-function save() { cm.save(); $("qform").requestSubmit(); }
+function save() {
+  if (IS_READONLY || !$("qform")) return;          // read-only: nothing to save
+  cm.save(); $("qform").requestSubmit();
+}
 
 // Toggle "-- " on every line touched by the cursor(s)/selection(s). Pressing again
 // removes it (also removes "#" comments). Blank lines are left alone. One undo step.
@@ -262,7 +267,7 @@ function runTarget() {
 
 function updateRunLabel() {
   const many = SQLTools.statements(cm.getValue()).length > 1;
-  $("run").textContent = cm.somethingSelected() ? "▶ Run selection" : many ? "▶ Run statement at cursor" : "▶ Run";
+  $("run").textContent = IS_READONLY ? "▶ Run" : cm.somethingSelected() ? "▶ Run selection" : many ? "▶ Run statement at cursor" : "▶ Run";
   const own = $("ownLimit"), t = runTarget();
   if (own) own.hidden = !(t && /\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$/i.test(SQLTools.mask(t.text).replace(/[\s;]+$/, "")));
 }
@@ -362,7 +367,7 @@ function loadDbs(refresh) {
     return dbSel.value;
   }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load databases. Press ↻ to retry.</div>'; return null; });
 }
-loadDbs(false).then(db => { if (db) loadSchema(db); });
+if (!IS_READONLY) loadDbs(false).then(db => { if (db) loadSchema(db); });
 
 // ↻ next to the dropdown: re-cache the database list and the current database's tables/columns.
 $("refreshDb").addEventListener("click", async () => {
@@ -446,7 +451,8 @@ function run(opts) {
 const fmtMs = ms => ms == null ? "" : ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
 function showHealth(h, opts) {
   const el = $("health");
-  if (!h || h.level === "unknown" && !(h.findings || []).length) { el.hidden = true; return; }
+  // Nothing to say -> hide. "Can't check" with a reason (e.g. a SQL error) is shown, never swallowed.
+  if (!h || h.level === "unknown" && !(h.findings || []).length && !h.estimate) { el.hidden = true; return; }
   el.hidden = false;
   el.className = "health lvl-" + h.level;
   const rows = h.examined_rows != null ? ` · ~${h.examined_rows.toLocaleString()} rows to read (MySQL estimate)` : "";
@@ -475,7 +481,14 @@ function showHealth(h, opts) {
   el.innerHTML = html;
   if (opts && opts.approval) {
     const on = (id, fn) => { const b = $(id); if (b) b.onclick = fn; };
-    on("gateRequest", () => $("requestBtn").click());
+    on("gateRequest", () => {
+      if ($("requestBtn")) return $("requestBtn").click();
+      // the button wasn't on the page when it loaded (the query turned heavy just now): post directly
+      const f = document.createElement("form");
+      f.method = "post"; f.action = "{% if obj %}{% url 'request_approval' obj.pk %}{% endif %}";
+      f.innerHTML = `<input type="hidden" name="csrfmiddlewaretoken" value="${esc(CSRF)}">`;
+      document.body.appendChild(f); f.submit();
+    });
     on("gateSave", () => $("qform").requestSubmit());
     on("gateAi", () => $("aiBtn").click());
     on("gateClose", () => el.querySelector(".gate").remove());
@@ -488,10 +501,17 @@ function showHealth(h, opts) {
 function checkHealth() {
   const target = runTarget();
   if (!target || !target.text.trim()) return;
+  const btn = $("check");
+  if (btn) btn.disabled = true;
   $("health").hidden = false; $("health").className = "health"; $("health").textContent = "Checking…";
-  fetch("{% url 'analyze' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+  const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), 30000);
+  const cantCheck = msg => showHealth({level: "unknown", label: "Can't check", estimate: msg, findings: []});
+  fetch("{% url 'analyze' %}", {method: "POST", signal: ctrl.signal, headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
     body: JSON.stringify({sql: target.text, database: dbSel.value, limit: limitOn()})})
-    .then(r => r.json()).then(h => h.error ? showHealth({level: "unknown", label: "Can't check", estimate: h.error, findings: []}) : showHealth(h));
+    .then(r => r.json().catch(() => ({error: "The server answered " + r.status + "."})))
+    .then(h => h.error ? cantCheck(h.error) : showHealth(h))
+    .catch(e => cantCheck(e.name === "AbortError" ? "The check took longer than 30 s. Try again." : "Couldn't reach the server. Try again."))
+    .finally(() => { clearTimeout(timer); if (btn) btn.disabled = false; });
 }
 function analyzeAI(force) {
   if (!AI_ENABLED) return;

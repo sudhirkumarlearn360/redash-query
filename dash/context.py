@@ -13,6 +13,11 @@ def nav(request):
               "can_download": can_download}
     if not user or not user.is_authenticated or not user.has_perm("dash.approve_query"):
         return limits
-    heavy = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
-    return {**limits, "pending_approvals": Query.objects.filter(status=Query.PENDING, health_level__in=heavy)
-            .exclude(owner=user).count()}
+    from django.core.cache import cache
+    key = f"sd:pending-count:{user.pk}"
+    count = cache.get(key)
+    if count is None:                 # every page shows this badge: count at most every 30 s
+        heavy = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
+        count = Query.objects.filter(status=Query.PENDING, health_level__in=heavy).exclude(owner=user).count()
+        cache.set(key, count, 30)
+    return {**limits, "pending_approvals": count}

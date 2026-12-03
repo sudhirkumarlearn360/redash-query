@@ -160,7 +160,7 @@ function load(card, refresh) {
   const el = card.querySelector(".out[data-url]"), age = card.querySelector(".age");
   if (!el) return Promise.resolve();
   age.textContent = "loading…";
-  return fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json()).then(d => {
+  return fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json().catch(() => ({error: "The server answered " + r.status + ". Try ↻."}))).then(d => {
     if (d.needs_approval) {                      // became heavy since the page was built
       card.classList.add("pending");
       el.innerHTML = `<div class="empty">⏳ ${esc(d.error)}</div>`; age.textContent = ""; return;
@@ -171,35 +171,51 @@ function load(card, refresh) {
     age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
   }).catch(e => { render(el, {error: "Couldn't load: " + String(e)}); age.textContent = ""; });
 }
-// At most 4 widgets load at once, so a big dashboard doesn't fire every query together.
-function loadMany(list, refresh) {
-  const queue = [...list]; let active = 0;
-  return new Promise(done => {
-    const next = () => {
-      if (!queue.length && !active) return done();
-      while (active < 4 && queue.length) {
-        active++; load(queue.shift(), refresh).finally(() => { active--; next(); });
-      }
-    };
-    next();
-  });
+// One queue for the whole page: at most 4 widgets load at once, so a big dashboard never fires
+// every query together (also across lazy loads, ↻ and auto-refresh).
+const pending = [], waiters = [];
+let active = 0;
+function pump() {
+  while (active < 4 && pending.length) {
+    const [card, refresh, resolve] = pending.shift();
+    active++;
+    load(card, refresh).finally(() => { active--; resolve(); pump(); });
+  }
 }
+function enqueue(card, refresh) { return new Promise(resolve => { pending.push([card, refresh, resolve]); pump(); }); }
+function loadMany(list, refresh) { return Promise.all(list.map(c => enqueue(c, refresh))); }
 const cards = () => [...document.querySelectorAll(".widget")];
+const loaded = new WeakSet();
 document.querySelectorAll(".dlw").forEach(h => downloadMenu(h, (fmt, b) => downloadFile(h.dataset.url, {fmt}, b)));
-loadMany(cards(), false);
+// Widgets load when they scroll into view (300 px early), so long dashboards open fast.
+if ("IntersectionObserver" in window) {
+  const io = new IntersectionObserver(entries => {
+    entries.filter(e => e.isIntersecting).forEach(e => {
+      io.unobserve(e.target); loaded.add(e.target); enqueue(e.target, false);
+    });
+  }, {rootMargin: "300px"});
+  cards().forEach(c => io.observe(c));
+} else {
+  cards().forEach(c => loaded.add(c)); loadMany(cards(), false);
+}
 cards().forEach(card => {
   const r = card.querySelector(".refresh");
-  if (r) r.onclick = e => { e.preventDefault(); load(card, true); };
+  if (r) r.onclick = e => { e.preventDefault(); loaded.add(card); load(card, true); };
 });
 const all = document.getElementById("refreshAll");
 if (all) all.onclick = async () => {
   all.disabled = true;
-  try { await loadMany(cards(), true); } finally { all.disabled = false; }
+  try { const list = cards(); list.forEach(c => loaded.add(c)); await loadMany(list, true); } finally { all.disabled = false; }
 };
 {% if board.auto_refresh %}
-// Uses the shared result cache, so many open tabs don't multiply the load on MySQL.
-// Heavy (approved) widgets are skipped: they refresh only with a manual ↻.
-setInterval(() => { if (!document.hidden) loadMany(cards().filter(c => !c.dataset.heavy), false); }, {{ board.auto_refresh }} * 1000);
+// Uses the shared result cache, so many open tabs don't multiply the load on MySQL. Never overlaps:
+// a refresh that is still running skips the next tick. Heavy (approved) widgets refresh only with ↻.
+let refreshing = false;
+setInterval(async () => {
+  if (document.hidden || refreshing) return;
+  refreshing = true;
+  try { await loadMany(cards().filter(c => loaded.has(c) && !c.dataset.heavy), false); } finally { refreshing = false; }
+}, {{ board.auto_refresh }} * 1000);
 {% endif %}
 
 {% if editing %}
@@ -209,7 +225,8 @@ function saveOrder() {
   return fetch("{% url 'board_reorder' board.pk %}", {method: "POST",
     headers: {"Content-Type": "application/json", "X-CSRFToken": CSRF},
     body: JSON.stringify({order: cards().map(c => +c.dataset.id)})})
-    .then(r => { if (!r.ok) alert("Couldn't save the new order. Reload and try again."); });
+    .then(r => { if (!r.ok) toast("Couldn't save the new order. Reload and try again.", true); })
+    .catch(() => toast("Couldn't save the new order. Reload and try again.", true));
 }
 boardEl.addEventListener("click", e => {
   const b = e.target.closest(".move"); if (!b) return;

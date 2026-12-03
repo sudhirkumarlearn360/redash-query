@@ -35,8 +35,10 @@ database, cache, web server and scheduler are still the production ones.
    `sudo apt-get install -y docker.io docker-compose-v2 && sudo usermod -aG docker ubuntu`.
 3. **Get the code:** clone the repository.
 4. **`.env.docker`:** use the production block in the example (`ENVIRONMENT=production`,
-   `DEBUG=0`, https `SITE_URL`, `ALLOWED_HOSTS`, `BEHIND_TLS_PROXY=1`, `WEB_PORT=80`). The ALB
-   target group then points at port 80.
+   `DEBUG=0`, https `SITE_URL`, `ALLOWED_HOSTS`, `BEHIND_TLS_PROXY=1`, `WEB_BIND=0.0.0.0`, `WEB_PORT=80`).
+   The ALB target group then points at port 80. **The instance's security group must allow port 80
+   from the ALB only.** Otherwise anyone could send forged `X-Forwarded-*` headers straight to the
+   app.
 5. **Start it:** `docker compose … up -d --build`, then `exec web python manage.py doctor`, then
    `sso_set_owner`.
 6. **Check it:** from your laptop, `deploy/smoke_test.sh https://dash.careers360.com`.

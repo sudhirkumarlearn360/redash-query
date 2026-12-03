@@ -17,6 +17,7 @@ from . import analyzer
 from .models import Query, QueryReview, fingerprint, is_heavy
 
 OK, NEEDS_CONFIRM, NEEDS_APPROVAL, OVERRIDE = "ok", "needs_confirm", "needs_approval", "override"
+UNAVAILABLE = "unavailable"        # couldn't reach the database to check: nothing runs, try again
 
 
 class ApprovalError(Exception):
@@ -38,8 +39,12 @@ def approved_sql(database, sql):
     return Query.objects.filter(status=Query.APPROVED, approved_hash=fingerprint(database or None, sql)).first()
 
 
-def record_health(query, level):
-    """Remember the latest health level on the saved query (without touching 'updated')."""
+def record_health(query, health):
+    """Remember the latest health level on the saved query (without touching 'updated').
+    Not for a database hiccup ('transient'): that says nothing about the query."""
+    level = health.get("level") if isinstance(health, dict) else health
+    if isinstance(health, dict) and health.get("transient"):
+        return
     if level and level != "unknown" and level != query.health_level:
         Query.objects.filter(pk=query.pk).update(health_level=level, health_checked_at=timezone.now())
         query.health_level = level
@@ -49,6 +54,8 @@ def gate(user, sql, database, confirm=False, allow_override=True, limit=False, g
     """-> (verdict, health). verdict: ok | needs_confirm | needs_approval | override.
     limit=True (the 'Limit N' tick box) is checked as the limited query MySQL will actually run."""
     health = analyzer.analyze(sql, database or None, limit=limit, guard=guard)   # guard=False for downloads
+    if health.get("transient"):
+        return UNAVAILABLE, health
     if not is_heavy(health["level"]) or approved_sql(database, sql):
         return OK, health
     if allow_override and user.has_perm("dash.approve_query"):
@@ -67,7 +74,9 @@ def request_approval(query, user):
     if query.status not in (Query.DRAFT, Query.REJECTED):
         raise ApprovalError(f"This query is already {query.get_status_display().lower()}.")
     health = analyzer.analyze(query.sql, query.database or None)
-    record_health(query, health["level"])
+    if health.get("transient"):
+        raise ApprovalError("Couldn't reach the database to check this query. Try again in a moment.")
+    record_health(query, health)
     if not is_heavy(health["level"]):
         raise ApprovalError(f"No approval needed: this query is {health['label']}, so anyone can run it.")
     query.status, query.review_note = Query.PENDING, ""

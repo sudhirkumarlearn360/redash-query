@@ -39,6 +39,8 @@ class QueryError(Exception):
 
 ER_QUERY_TIMEOUT = 3024
 ER_CONNECTION_LOST = (2006, 2013)
+# The database is busy or unreachable right now (not a problem with the SQL itself).
+TRANSIENT_ERRORS = {"connect", 1040, 1053, 1203, 1205, 1213, 1317, 1927, 2002, 2003, 2006, 2013, 2055}
 
 
 class ResultTooLarge(QueryError):
@@ -191,7 +193,15 @@ def unique_columns(names):
 SYSTEM_DBS = {"information_schema", "mysql", "performance_schema", "sys"}
 
 
-def _connect(database=None):
+META_READ_TIMEOUT = 30          # seconds: schema / metadata lookups never hang a worker
+
+
+def _read_timeout():
+    """Socket read limit for query connections: longer than any server-side time limit we set."""
+    return max(settings.QUERY_TIMEOUT_MS, settings.DOWNLOAD_TIMEOUT_MS) // 1000 + 30
+
+
+def _connect(database=None, read_timeout=None, init_command=None):
     cfg = dict(settings.TARGET_DB)
     if not settings.DEBUG and cfg["user"] == "root":
         # Fail closed: the SQL checks are a safety net, MySQL grants are the real guard.
@@ -199,18 +209,27 @@ def _connect(database=None):
     if database:
         cfg["database"] = database
     try:
-        return pymysql.connect(**cfg, connect_timeout=5, charset="utf8mb4")
+        return pymysql.connect(**cfg, connect_timeout=5, charset="utf8mb4", init_command=init_command,
+                               read_timeout=read_timeout or META_READ_TIMEOUT, write_timeout=30)
     except pymysql.MySQLError as e:
-        raise QueryError(f"Connection failed: {e.args[-1]}")
+        raise QueryError(f"Connection failed: {e.args[-1]}", "connect")
 
 
 def _meta(sql, params=()):
     """Internal metadata lookups (fixed SQL, bound params)."""
+    return _meta_many([(sql, params)])[0]
+
+
+def _meta_many(statements):
+    """Several metadata lookups over ONE connection -> list of row lists."""
     conn = _connect()
     try:
+        out = []
         with conn.cursor() as cur:
-            cur.execute(sql, params)
-            return cur.fetchall()
+            for sql, params in statements:
+                cur.execute(sql, params)
+                out.append(cur.fetchall())
+        return out
     except pymysql.MySQLError as e:
         raise _friendly(e)
     finally:
@@ -233,10 +252,13 @@ def schema_version(database, refresh=False):
     (schema, table facts, column types, health checks) has it in its key, so they all renew
     together. Checked against MySQL at most every SCHEMA_CHECK_SECONDS."""
     key, nonce_key = f"sd:schema-ver:{database}", f"sd:schema-nonce:{database}"
+    stale_key = key + ":stale"
     if refresh:
         cache.set(nonce_key, time.time_ns(), None)
     elif (ver := cache.get(key)) is not None:
         return ver
+    elif not cache.add(f"{key}:lock", 1, 10) and (ver := cache.get(stale_key)) is not None:
+        return ver                     # another request is re-checking right now: use the last answer
     row = _meta(
         "SELECT (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = %s),"
         " (SELECT SUM(CRC32(table_name)) FROM information_schema.tables WHERE table_schema = %s),"
@@ -251,6 +273,8 @@ def schema_version(database, refresh=False):
     raw = "|".join(str(v) for v in row) + f"|{cache.get(nonce_key, 0)}"
     ver = hashlib.sha1(raw.encode()).hexdigest()[:12]
     cache.set(key, ver, settings.SCHEMA_CHECK_SECONDS)
+    cache.set(stale_key, ver, settings.SCHEMA_CACHE_SECONDS)
+    cache.delete(f"{key}:lock")
     return ver
 
 
@@ -301,12 +325,11 @@ def _open(database, timeout_ms):
     """Read-only connection + unbuffered cursor (rows stream instead of all landing in memory)."""
     if database and database not in list_databases():
         raise QueryError(f"Unknown database: {database}")
-    conn = _connect(database)
+    # Defence in depth: read-only session + server-side time limit, set as the connection opens.
+    conn = _connect(database, read_timeout=_read_timeout(),
+                    init_command=f"SET SESSION transaction_read_only = 1, SESSION max_execution_time = {int(timeout_ms)}")
     cur = conn.cursor(pymysql.cursors.SSCursor)
     try:
-        # Defence in depth: read-only transaction + server-side timeout.
-        cur.execute("SET SESSION TRANSACTION READ ONLY")
-        cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
         cur.execute("START TRANSACTION READ ONLY")
     except pymysql.MySQLError as e:
         conn.close()
@@ -422,11 +445,10 @@ def explain(sql, database=None, timeout_ms=5000, limit=False, guard=True):
         return None, checked
     if database and database not in list_databases():
         raise QueryError(f"Unknown database: {database}")
-    conn = _connect(database)
+    conn = _connect(database, init_command="SET SESSION transaction_read_only = 1, "
+                                           f"SESSION max_execution_time = {int(timeout_ms)}")
     try:
         with conn.cursor() as cur:
-            cur.execute("SET SESSION TRANSACTION READ ONLY")
-            cur.execute(f"SET SESSION MAX_EXECUTION_TIME = {int(timeout_ms)}")
             cur.execute("START TRANSACTION READ ONLY")
             cur.execute("EXPLAIN FORMAT=JSON " + checked)
             row = cur.fetchone()
@@ -447,14 +469,16 @@ def table_facts(database, table):
     key = f"sd:facts:{database}:{schema_version(database)}:{table}"
     if (facts := cache.get(key)) is not None:
         return facts
-    info = _meta("SELECT table_rows, data_length + index_length FROM information_schema.tables "
-                 "WHERE table_schema = %s AND table_name = %s", (database, table))
+    info, index_rows = _meta_many([
+        ("SELECT table_rows, data_length + index_length FROM information_schema.tables "
+         "WHERE table_schema = %s AND table_name = %s", (database, table)),
+        ("SELECT index_name, column_name, non_unique FROM information_schema.statistics "
+         "WHERE table_schema = %s AND table_name = %s ORDER BY index_name, seq_in_index", (database, table)),
+    ])
     if not info:
         return None
     idx = {}
-    for name, col, non_unique in _meta(
-            "SELECT index_name, column_name, non_unique FROM information_schema.statistics "
-            "WHERE table_schema = %s AND table_name = %s ORDER BY index_name, seq_in_index", (database, table)):
+    for name, col, non_unique in index_rows:
         idx.setdefault(name, {"name": name, "columns": [], "unique": not non_unique})["columns"].append(col)
     facts = {"table": table, "rows": int(info[0][0] or 0), "size_mb": round((info[0][1] or 0) / 1048576, 1),
              "indexes": list(idx.values())}

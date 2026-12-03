@@ -29,7 +29,9 @@ services:
     <<: *app
     command: ["web"]
     ports:
-      - "${WEB_PORT:-8080}:8000"
+      # Local default: only this machine can reach it. On EC2 behind the ALB set WEB_BIND=0.0.0.0 and
+      # WEB_PORT=80, and let the security group allow port 80 from the ALB only.
+      - "${WEB_BIND:-127.0.0.1}:${WEB_PORT:-8080}:8000"
 
   scheduler:
     <<: *app

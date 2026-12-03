@@ -131,7 +131,7 @@ if REDIS_URL:
                           "KEY_PREFIX": env("CACHE_PREFIX", "sd"), "TIMEOUT": 300}}
 else:   # development: a folder shared by runserver processes
     CACHES = {"default": {"BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-                          "LOCATION": BASE_DIR / ".cache", "OPTIONS": {"MAX_ENTRIES": 5000}}}
+                          "LOCATION": env("CACHE_DIR", "") or BASE_DIR / ".cache", "OPTIONS": {"MAX_ENTRIES": 5000}}}
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 

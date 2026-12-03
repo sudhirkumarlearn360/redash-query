@@ -70,7 +70,7 @@ class HistoryAndScopeTests(TestCase):
         r = self.client.post(f"/query/{theirs.pk}/delete/", HTTP_HOST="localhost")
         self.assertEqual(r.status_code, 403)
         self.client.post(f"/query/{theirs.pk}/", {"name": "hijack", "sql": "SELECT 9", "chart": "table",
-                                                   "position": 0}, HTTP_HOST="localhost")
+                                                   }, HTTP_HOST="localhost")
         theirs.refresh_from_db()
         self.assertEqual((theirs.name, theirs.owner), ("other-q", self.other))   # untouched
         self.assertEqual(Query.objects.get(name="hijack").owner, self.me)         # saved as my copy
@@ -81,7 +81,7 @@ class HistoryAndScopeTests(TestCase):
         self.assertFalse(Query.objects.filter(pk=mine.pk).exists())
 
     def test_new_query_owned_by_creator(self):
-        self.client.post("/query/new/", {"name": "n", "sql": "SELECT 1", "chart": "table", "position": 0},
+        self.client.post("/query/new/", {"name": "n", "sql": "SELECT 1", "chart": "table"},
                          HTTP_HOST="localhost")
         self.assertEqual(Query.objects.get(name="n").owner, self.me)
 

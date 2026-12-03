@@ -15,6 +15,7 @@ from .models import (AuditLog, Dashboard, DownloadLog, LoginEvent, LoginLink, Qu
 @admin.register(Query)
 class QueryAdmin(admin.ModelAdmin):
     list_display = ["name", "owner", "status", "approved_by", "updated"]
+    list_select_related = ["owner", "approved_by"]
     list_filter = ["status"]
     search_fields = ["name", "sql", "owner__email"]
     # Approval state changes only through the approval workflow (maker-checker), never by hand.
@@ -44,6 +45,7 @@ class WidgetInline(admin.TabularInline):
 @admin.register(Dashboard)
 class DashboardAdmin(admin.ModelAdmin):
     list_display = ["name", "owner", "published", "updated"]
+    list_select_related = ["owner"]
     list_filter = ["published"]
     search_fields = ["name", "description"]
     inlines = [WidgetInline]
@@ -87,6 +89,7 @@ class AuditLogAdmin(_ReadOnly):
 @admin.register(QueryReview)
 class QueryReviewAdmin(_ReadOnly):
     list_display = ["created", "query_title", "action", "actor", "note"]
+    list_select_related = ["query", "actor"]
     list_filter = ["action"]
     search_fields = ["query_name", "note", "actor__email"]
 
@@ -98,6 +101,7 @@ class QueryReviewAdmin(_ReadOnly):
 @admin.register(QueryRun)
 class QueryRunAdmin(_ReadOnly):
     list_display = ["created", "user", "database", "ok", "rows", "duration_ms", "override"]
+    list_select_related = ["user"]
     list_filter = ["ok", "override"]
     search_fields = ["user__username", "user__email", "sql"]
 
@@ -105,12 +109,14 @@ class QueryRunAdmin(_ReadOnly):
 @admin.register(QueryAnalysis)
 class QueryAnalysisAdmin(_ReadOnly):
     list_display = ["created", "source", "model", "database", "user"]
+    list_select_related = ["user"]
     search_fields = ["user__username", "user__email"]
 
 
 @admin.register(DownloadLog)
 class DownloadLogAdmin(_ReadOnly):
     list_display = ["created", "user", "fmt", "rows", "bytes", "ok", "query"]
+    list_select_related = ["user", "query"]
     list_filter = ["fmt", "ok"]
     search_fields = ["sql", "user__username", "user__email", "query__name"]
 
@@ -118,6 +124,7 @@ class DownloadLogAdmin(_ReadOnly):
 @admin.register(LoginEvent)
 class LoginEventAdmin(_ReadOnly):
     list_display = ["created", "method", "ok", "reason", "email", "user", "hd", "ip"]
+    list_select_related = ["user"]
     list_filter = ["method", "ok", "reason"]
     search_fields = ["email", "user__email", "user__username", "ip"]
 
@@ -125,6 +132,7 @@ class LoginEventAdmin(_ReadOnly):
 @admin.register(LoginLink)
 class LoginLinkAdmin(_ReadOnly):
     list_display = ["created", "user", "created_by", "expires_at", "used_at", "used_ip"]
+    list_select_related = ["user"]
     exclude = ["token_hash"]
 
 
