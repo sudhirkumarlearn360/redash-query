@@ -1,32 +1,54 @@
 # Simple Dash
 
-Minimal Django app: write read-only SQL against MySQL, save it, see it as a table/bar/line/pie/number on a dashboard.
+A small, self-hosted Redash-style tool for the team.
+- **Queries:** write read-only SQL against your MySQL servers, save it, chart it.
+- **Dashboards:** build them from saved queries, schedule refreshes, set alerts.
+- **Sign-in:** Google only, with roles and approval for heavy queries.
+- **Logs:** everything is in an audit log that is never deleted.
 
-## Run
-```
-cd simple-dash
-.venv/bin/python manage.py runserver 8001
-```
-Open the `SITE_URL` address (e.g. http://127.0.0.1:8000) and **Sign in with Google**. There are no
-passwords: see [Sign-in (Google only)](#sign-in-google-only).
+**Start here:**
+- **Laptop:** [docs/LOCAL_TESTING.md](docs/LOCAL_TESTING.md): run, demo data, tests.
+- **Production on AWS EC2:** [deploy/aws/README.md](deploy/aws/README.md) (nginx + gunicorn +
+  systemd behind an ALB), or [deploy/docker/README.md](deploy/docker/README.md).
+- **Google sign-in:** [docs/GOOGLE_SIGN_IN_SETUP.md](docs/GOOGLE_SIGN_IN_SETUP.md).
+- **Check a setup:** `python manage.py doctor`.
 
-## Setup
-```
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env      # then set SECRET_KEY and the MySQL settings
-.venv/bin/python manage.py migrate
-# add yourself (Google sign-in only; there is no password)
-.venv/bin/python manage.py sso_set_owner you@careers360.com
-```
+## Features
+- **Editor:**
+  - CodeMirror with schema browser and autocomplete, Format SQL (Shift+Alt+F) and snippets (name + Tab).
+  - Run the selection or the statement at the cursor; **Stop** (Esc) kills it on MySQL.
+  - **Parameters** `{{ name }}` (text, number, date, date range with presets, dropdown) are bound
+    safely, never pasted into the SQL.
+- **Data sources:** several MySQL servers (Admin → Data sources). Passwords are encrypted. "Default"
+  comes from `.env`.
+- **Results:** every row, page by page (no silent truncation), sortable. Downloads as CSV, Excel,
+  JSON, HTML or TSV.
+- **Charts:** table, bar, stacked bar, horizontal bar, line, area, scatter, pie, number, counter
+  (with change), and pivot table. Several Y columns and Group by are supported.
+- **Dashboards:**
+  - widgets in 4 sizes, plus Markdown text boxes;
+  - **filters** built from query parameters (shareable link);
+  - auto-refresh on the server;
+  - embed a widget in an internal page;
+  - favorites, tags, publish/draft, archive.
+- **Saved queries:**
+  - version history with diff and restore;
+  - fork, tags, favorites, archive instead of delete;
+  - **schedules** (every 15 / 30 min, hourly, daily, weekly) with stored results;
+  - **alerts** by email or Slack.
+- **Safety:**
+  - read-only sessions and time limits on MySQL;
+  - a health check (EXPLAIN) on every run: **heavy queries need an approver** before anyone can run
+    them;
+  - an optional Claude AI review;
+  - Google-only sign-in, roles (Owner, Admin, Approver, Analyst, Viewer);
+  - a permanent audit log.
+- **Search everywhere:** Ctrl/⌘ + K.
 
 ## Config (`.env`)
-Every setting lives in `.env`, which is never committed. See `.env.example` for the full list:
-- `SECRET_KEY`, `DEBUG`, `ALLOWED_HOSTS`, `TIME_ZONE`, `APP_DB_FILE`
-- `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DB`
-- `LIMIT_ROWS` (1000), `MAX_RESULT_ROWS` (100000), `MAX_RESULT_MB` (50), `RESULT_HINT_ROWS` (10000),
-  `QUERY_TIMEOUT_MS` (30000), `SCHEMA_CACHE_SECONDS` (600), `SCHEMA_CHECK_SECONDS` (30), `RESULT_CACHE_SECONDS` (300)
-
-Real environment variables override `.env`. Without `MYSQL_DB`, pick a database in the sidebar or write tables as `db.table`.
+Every setting lives in `.env`, which is never committed. `.env.example` lists them all with
+explanations. Real environment variables override `.env`. `ENVIRONMENT=production` refuses unsafe
+settings at startup (SQLite, DEBUG, missing secrets, http `SITE_URL`).
 
 ## Sign-in (Google only)
 Everyone signs in with their company Google Workspace account: the app, the admin panel, everything.
@@ -102,24 +124,26 @@ editor (the query you last ran), on each dashboard widget, and on read-only quer
 
 ## Large databases
 - Schemas are cached. A cheap check (every `SCHEMA_CHECK_SECONDS`, default 30) spots new, dropped or
-  renamed tables and columns and reloads automatically; **↻** next to the database dropdown forces it now.
+  renamed tables and columns and reloads automatically; the refresh button next to the database dropdown forces it now.
 - The sidebar lists up to 200 tables at a time (filter to find more).
-- Dashboard results are cached for `RESULT_CACHE_SECONDS`; use **↻** on a card to refresh it.
+- Dashboard results are cached for `RESULT_CACHE_SECONDS` (scheduled ones: stored until the next run); the refresh
+  button on a card re-runs it.
 
 ## Safety
 - Only one statement per run: SELECT, WITH, SHOW, DESCRIBE or EXPLAIN.
 - Each run is a read-only transaction with a server-side timeout and a size cap.
-- `EXPLAIN ANALYZE` is refused: it runs the whole query (use 🩺 Check health for an estimate).
+- `EXPLAIN ANALYZE` is refused: it runs the whole query (use **Check health** for an estimate).
 - Outside local testing, use a MySQL user that only has SELECT.
 
 ## Tests
-`.venv/bin/python manage.py test`
+`.venv/bin/python manage.py test dash`, the same on MySQL, and the browser suites in `e2e/`: see
+[docs/LOCAL_TESTING.md](docs/LOCAL_TESTING.md#4-automated-tests).
 
 `test-queries.sql` has sample queries for `counselqueue`, from fast to "will choke", with the expected
 health check result for each.
 
 ## Theme
-**🌓 Auto / ☀️ Light / 🌙 Dark** in the nav. Auto follows the OS; the choice is remembered per browser.
+**Auto / Light / Dark** in the nav. Auto follows the OS; the choice is remembered per browser.
 
 ## Roles and approvals
 Everyone has exactly **one role**, set in **Admin → Users → Role**:
@@ -155,7 +179,7 @@ when the query is deleted), **Query analysis** (AI reviews), **Login links**. Pe
 - Light queries run for everyone straight away: in the editor, on dashboards, on read-only pages.
 - A heavy query is blocked everywhere until approved: the owner saves it and clicks **Request
   approval**; an approver (not the owner, submitter or editor) approves it on **Approvals**.
-  After that anyone can run it, including dashboard widgets (manual ↻ only, no auto-refresh).
+  After that anyone can run it, including dashboard widgets (refreshed by hand or by the scheduler).
 - Approval is tied to the exact SQL + database (trailing `;` and spaces don't matter). Editing
   the SQL needs a new approval; approvers can revoke at any time. Every action is logged.
 - Approvers may run a heavy query themselves from the editor with **Run anyway**; it's logged as
@@ -165,11 +189,21 @@ when the query is deleted), **Query analysis** (AI reviews), **Login links**. Pe
 
 ## Dashboards
 - **Dashboards** (home page) lists published dashboards and your drafts. Analysts create them
-  with **+ New dashboard**, or from a saved query: **Add to dashboard → ＋ New dashboard…**.
-- A new dashboard is a **draft** (only you see it). **✎ Edit** to add widgets, resize them
-  (⅓ ½ ⅔ full), retitle, change the chart or X/Y per widget, reorder (drag ⠿ or ◀ ▶) and set
-  auto-refresh. **Publish** to show it to everyone.
-- Only the owner (or staff) edits, publishes or deletes a dashboard. Deleting it keeps the queries.
+  with **+ New dashboard**, or from a saved query: **Add to dashboard → + New dashboard…**.
+- A new dashboard is a **draft** (only you see it). **Edit** to:
+  - add query widgets and Markdown text boxes;
+  - resize them (⅓ ½ ⅔ full) and retitle them;
+  - change the chart, X/Y and Group by per widget;
+  - reorder them (drag the grip or use the arrows);
+  - pick **filters** (any `{{ parameter }}` the widgets' queries use) and set auto-refresh. With
+    auto-refresh on, the scheduler refreshes the widgets on the server.
+
+  **Publish** to show it to everyone.
+- **Embed** (the code icon on a widget) copies an `<iframe>` for an internal page.
+  - The host site must be listed in `EMBED_ALLOWED_ORIGINS`.
+  - Viewers must be signed in.
+- Only the owner (or staff) edits, publishes or archives a dashboard. Archiving keeps everything;
+  restore it from **Archived**.
 
 ## Query health check
 Before every editor run, the app asks MySQL for its plan (EXPLAIN; the query is not run) and shows

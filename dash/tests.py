@@ -3050,12 +3050,16 @@ class DashboardPhase7Tests(TestCase):
         self.assertNotIn("X-Frame-Options", r)
         self.assertContains(r, 'id="out"')
         anon = self.client_class()
-        self.assertContains(anon.get(f"/embed/w/{w.pk}/"), 'id="embedLogin"')
+        r = anon.get(f"/embed/w/{w.pk}/")
+        self.assertContains(r, 'id="embedLogin"')
+        self.assertNotContains(r, "By city")                                    # no title leaks to strangers
         draft = Dashboard.objects.create(name="Private", owner=self.ana)
         from . import dashboards
         hidden = dashboards.add_widget(draft, self.q)
         self.client.force_login(self.viewer)
-        self.assertContains(self.client.get(f"/embed/w/{hidden.pk}/"), "isn't available to you")
+        r = self.client.get(f"/embed/w/{hidden.pk}/")
+        self.assertContains(r, "isn't available to you")
+        self.assertNotContains(r, "By city")
         self.assertEqual(self.client.get("/queries/")["X-Frame-Options"], "DENY")   # everything else: no framing
 
     def test_embed_without_allowed_origins_cannot_be_framed(self):

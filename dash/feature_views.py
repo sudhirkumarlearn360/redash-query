@@ -399,11 +399,16 @@ def embed_widget(request, wid):
     import json
     from django.conf import settings
     from .models import Widget
-    w = get_object_or_404(Widget.objects.select_related("query", "dashboard"), pk=wid, kind="query")
-    ctx = {"w": w, "need_login": not request.user.is_authenticated, "site_url": settings.SITE_URL}
+    ctx = {"need_login": not request.user.is_authenticated, "site_url": settings.SITE_URL}
+    w = None
     if request.user.is_authenticated:
-        if not dashboards.visible(request.user).filter(pk=w.dashboard_id, archived_at__isnull=True).exists():
-            ctx["missing"] = True
+        # Nothing about the widget (not even its title) reaches the page unless this person may see it.
+        w = (Widget.objects.select_related("query", "dashboard")
+             .filter(pk=wid, kind="query", dashboard__in=dashboards.visible(request.user),
+                     dashboard__archived_at__isnull=True).first())
+        ctx["missing"] = w is None
+    if w is not None:
+        ctx["w"] = w
         try:
             values = json.loads(request.GET.get("f") or "{}")
         except ValueError:
