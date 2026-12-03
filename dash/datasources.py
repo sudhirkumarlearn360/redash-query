@@ -5,6 +5,7 @@ place for it). Other sources are added in Admin > Data sources; their password i
 with DATA_SOURCE_KEY (Fernet). A query's *location* names its source and database, e.g.
 "counselqueue" (Default) or "s3::analytics" (source #3) - see models.location().
 """
+import re
 import base64
 import hashlib
 import threading
@@ -145,9 +146,15 @@ def test_connection(source):
     if user == "root":
         warning = "connects as root: use a SELECT-only user in production"
     else:
-        grants = " ".join(r[0] for r in runner._meta("SHOW GRANTS", source=src.key))
-        if any(w in grants.upper() for w in ("ALL PRIVILEGES", "INSERT", "UPDATE", "DELETE", "DROP", "CREATE")):
+        grants = " ".join(r[0] for r in runner._meta("SHOW GRANTS", source=src.key)).upper()
+        if any(w in grants for w in ("ALL PRIVILEGES", "INSERT", "UPDATE", "DELETE", "DROP", "CREATE")):
             warning = "this login can change data: grant SELECT only"
+        else:
+            # Read-only, but still too strong: files on the server, other sessions' SQL, killing queries.
+            extra = [w for w in ("FILE", "PROCESS", "SUPER", "CONNECTION_ADMIN", "LOCK TABLES", "GRANT OPTION")
+                     if re.search(rf"\b{w}\b", grants)]
+            if extra:
+                warning = f"this login also has {', '.join(extra)}: grant only SELECT and SHOW VIEW"
     return {"version": f"MySQL {rows[0][0]}", "databases": len(dbs), "warning": warning}
 
 

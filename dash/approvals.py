@@ -14,7 +14,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import analyzer
-from .models import Query, QueryReview, fingerprint, is_heavy
+from .models import LEVELS, UNESTIMATED, Query, QueryReview, fingerprint, is_heavy
 
 OK, NEEDS_CONFIRM, NEEDS_APPROVAL, OVERRIDE = "ok", "needs_confirm", "needs_approval", "override"
 UNAVAILABLE = "unavailable"        # couldn't reach the database to check: nothing runs, try again
@@ -36,7 +36,19 @@ def can_run_saved(user, query):
 
 def approved_sql(database, sql):
     """The approved saved query with exactly this SQL+database, if any."""
-    return Query.objects.filter(status=Query.APPROVED, approved_hash=fingerprint(database or None, sql)).first()
+    return Query.objects.filter(status=Query.APPROVED, archived_at__isnull=True,
+                                approved_hash=fingerprint(database or None, sql)).first()
+
+
+def _covers(approved, level):
+    """An approval covers values up to as heavy as what the approver saw (not, e.g., 'all years'
+    in place of 'last 7 days')."""
+    if not approved.approved_level:
+        return True
+    rank = LEVELS + [UNESTIMATED]
+    if level not in rank or approved.approved_level not in rank:
+        return True
+    return rank.index(level) <= rank.index(approved.approved_level)
 
 
 def record_health(query, health):
@@ -57,7 +69,10 @@ def gate(user, sql, database, confirm=False, allow_override=True, limit=False, g
     health = analyzer.analyze(sql, database or None, limit=limit, guard=guard, bound=bound)   # guard=False: downloads
     if health.get("transient"):
         return UNAVAILABLE, health
-    if not is_heavy(health["level"]) or approved_sql(database, sql):
+    if not is_heavy(health["level"]):
+        return OK, health
+    approved = approved_sql(database, sql)
+    if approved and _covers(approved, health["level"]):
         return OK, health
     if allow_override and user.has_perm("dash.approve_query"):
         return (OVERRIDE if confirm else NEEDS_CONFIRM), health
@@ -81,8 +96,10 @@ def request_approval(query, user):
         raise ApprovalError("Couldn't reach the database to check this query. Try again in a moment.")
     if bound is not None or not params.found(query.sql):
         record_health(query, health)
-    # With parameters but no defaults nothing can be planned yet: requesting approval is allowed.
-    if not is_heavy(health["level"]) and (bound is not None or not params.found(query.sql)):
+    if bound is None and params.found(query.sql):
+        raise ApprovalError("Give every parameter a default value first, so the approver can see how heavy "
+                            "the query really is.")
+    if not is_heavy(health["level"]):
         raise ApprovalError(f"No approval needed: this query is {health['label']}, so anyone can run it.")
     query.status, query.review_note = Query.PENDING, ""
     query.save(update_fields=["status", "review_note"])
@@ -113,6 +130,7 @@ def decide(query, reviewer, action, note="", seen_hash=""):
         if query.status != Query.PENDING:
             raise ApprovalError("Only pending queries can be approved.")
         query.status, query.approved_hash = Query.APPROVED, query.fingerprint
+        query.approved_level = query.health_level or ""
         query.approved_by, query.approved_at = reviewer, timezone.now()
         _log(query, "approved", reviewer, note)
     elif action == "reject":
@@ -127,7 +145,7 @@ def decide(query, reviewer, action, note="", seen_hash=""):
             raise ApprovalError("Only approved queries can be revoked.")
         if not note:
             raise ApprovalError("Please say why it was revoked.")
-        query.status, query.approved_hash = Query.DRAFT, ""
+        query.status, query.approved_hash, query.approved_level = Query.DRAFT, "", ""
         _log(query, "revoked", reviewer, note)
     else:
         raise ApprovalError("Unknown action.")

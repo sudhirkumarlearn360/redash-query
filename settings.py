@@ -45,7 +45,16 @@ env = os.environ.get
 
 
 def env_bool(name, default=False):
-    return str(env(name, "1" if default else "0")).strip().lower() in ("1", "true", "yes", "on")
+    """1/true/yes/on or 0/false/no/off (empty = default). Anything else is an error, so a typo like
+    `SECURE_SSL_REDIRECT=1#on` or `EMAIL_USE_TLS=y` can't quietly switch a protection off."""
+    value = str(env(name, "") or "").strip().lower()
+    if not value:
+        return bool(default)
+    if value in ("1", "true", "yes", "on"):
+        return True
+    if value in ("0", "false", "no", "off"):
+        return False
+    raise ImproperlyConfigured(f"{name}={value!r}: use 1 or 0")
 
 
 def env_int(name, default):
@@ -175,6 +184,7 @@ RESULT_CACHE_MAX_MB = env_int("RESULT_CACHE_MAX_MB", 5)          # bigger dashbo
 DOWNLOAD_TIMEOUT_MS = env_int("DOWNLOAD_TIMEOUT_MS", 300000)      # downloads may run longer than the editor
 DOWNLOAD_MAX_MB = env_int("DOWNLOAD_MAX_MB", 1024)                # biggest file we build for a download
 DOWNLOAD_CONCURRENCY = env_int("DOWNLOAD_CONCURRENCY", 2)         # downloads running at once, per user
+RUN_CONCURRENCY = env_int("RUN_CONCURRENCY", 6)                   # queries running at once, per user
 DOWNLOAD_RATE_PER_HOUR = env_int("DOWNLOAD_RATE_PER_HOUR", 60)    # downloads per user per hour
 DOWNLOAD_TMP_DIR = env("DOWNLOAD_TMP_DIR", "").strip() or None       # on disk, not a RAM /tmp, in production
 MAX_SQL_CHARS = env_int("MAX_SQL_CHARS", 100000)
@@ -246,6 +256,8 @@ SERVER_EMAIL = DEFAULT_FROM_EMAIL
 EMAIL_BACKEND = ("django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST
                  else "django.core.mail.backends.console.EmailBackend")
 ADMINS = [("Admin", a) for a in env_list("ERROR_EMAILS")]   # optional: emails for server errors
+# Error emails/pages never include cookies (session id) or local variables (decrypted passwords).
+DEFAULT_EXCEPTION_REPORTER_FILTER = "dash.security.SafeErrorReportFilter"
 SCHEDULER_CONCURRENCY = env_int("SCHEDULER_CONCURRENCY", 3)
 SCHEDULER_TICK_SECONDS = env_int("SCHEDULER_TICK_SECONDS", 30)
 RESULT_STORE_MAX_MB = env_int("RESULT_STORE_MAX_MB", 20)
@@ -296,16 +308,28 @@ def check_sso(debug, client_id, client_secret, domains, site_url, allowed_hosts)
     return problems
 
 
-def check_production(production, debug, secret_key, app_db_mysql, redis_url, data_source_key):
-    """ENVIRONMENT=production must be safe: no SQLite, no DEBUG, real secrets, shared cache."""
+def check_embed_origins(origins):
+    """EMBED_ALLOWED_ORIGINS entries must be plain https://host[:port] (no *, no paths, no ';')."""
+    pattern = re.compile(r"^https?://[a-z0-9.-]+(:\d{1,5})?$", re.I)
+    bad = [o for o in origins if not pattern.match(o)]
+    return [f"EMBED_ALLOWED_ORIGINS: {', '.join(bad)} is not like https://intranet.example.com"] if bad else []
+
+
+def check_production(production, debug, secret_key, app_db_mysql, redis_url, data_source_key, allowed_hosts=()):
+    """ENVIRONMENT=production must be safe: no SQLite, no DEBUG, real secrets, shared cache.
+    Any setup with DEBUG=0 (it is served to others) needs a real SECRET_KEY too."""
+    weak_secret = secret_key in PLACEHOLDER_SECRETS or len(secret_key) < 50
+    secret_msg = ("SECRET_KEY must be a random value of 50+ characters "
+                  "(python -c \"import secrets;print(secrets.token_urlsafe(50))\")")
     if not production:
-        return []
+        return [secret_msg + " when DEBUG=0"] if not debug and weak_secret else []
     problems = []
     if debug:
         problems.append("DEBUG must be 0")
-    if secret_key in PLACEHOLDER_SECRETS or len(secret_key) < 50:
-        problems.append("SECRET_KEY must be a random value of 50+ characters "
-                        "(python -c \"import secrets;print(secrets.token_urlsafe(50))\")")
+    if weak_secret:
+        problems.append(secret_msg)
+    if "*" in allowed_hosts:
+        problems.append("ALLOWED_HOSTS must list your domain, not '*'")
     if not app_db_mysql:
         problems.append("set APP_DB_HOST / APP_DB_NAME / APP_DB_USER / APP_DB_PASSWORD: "
                         "SQLite is not used in production")
@@ -316,7 +340,8 @@ def check_production(production, debug, secret_key, app_db_mysql, redis_url, dat
     return problems
 
 
-_problems = (check_production(PRODUCTION, DEBUG, SECRET_KEY, APP_DB_IS_MYSQL, REDIS_URL, DATA_SOURCE_KEY)
+_problems = (check_production(PRODUCTION, DEBUG, SECRET_KEY, APP_DB_IS_MYSQL, REDIS_URL, DATA_SOURCE_KEY, ALLOWED_HOSTS)
+             + check_embed_origins(EMBED_ALLOWED_ORIGINS)
              + check_sso(DEBUG, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SSO_ALLOWED_DOMAINS, SITE_URL, ALLOWED_HOSTS))
 if _problems:
     raise ImproperlyConfigured(f"Settings ({ENVIRONMENT}): " + "; ".join(_problems))

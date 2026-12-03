@@ -5,7 +5,7 @@
 <meta name="csrf-token" content="{{ csrf_token }}">
 <meta name="icons" content="{% static 'dash/icons.svg' %}">
 <title>{% block title %}Simple Dash{% endblock %}</title>
-<script>/* apply the saved theme before first paint (no flash) */try{const t=localStorage.getItem("sd-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<script nonce="{{ request.csp_nonce }}">/* apply the saved theme before first paint (no flash) */try{const t=localStorage.getItem("sd-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
 {% block chartjs %}{% endblock %}
 {% block head %}{% endblock %}
 <link rel="stylesheet" href="{% static 'dash/app.css' %}">

@@ -112,8 +112,10 @@ SECRET_FIELDS = {"password_encrypted", "slack_urls"}   # logged as "changed", ne
 
 
 def _models():
-    from .models import Dashboard, DataSource, Query, Widget
+    from .models import Alert, Dashboard, DataSource, Query, Widget
     return {
+        Alert: ("alert", ["name", "query_id", "column", "op", "value", "notify", "emails", "slack_urls", "active",
+                          "owner_id"]),
         DataSource: ("datasource", ["name", "host", "port", "user", "password_encrypted", "default_database",
                                     "allowed_databases", "active"]),
         get_user_model(): ("user", ["username", "email", "first_name", "last_name", "is_active", "is_staff",

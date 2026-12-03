@@ -1,8 +1,10 @@
 """Production plumbing: load-balancer health check, security headers, real client IP behind the ALB."""
+import secrets
 import ipaddress
 import logging
 
 from django.conf import settings
+from django.views.debug import SafeExceptionReporterFilter
 from django.http import JsonResponse
 
 log = logging.getLogger(__name__)
@@ -52,10 +54,12 @@ def health_response():
     return resp
 
 
-def content_security_policy(frame_ancestors="'none'"):
+def content_security_policy(frame_ancestors="'none'", nonce=""):
+    # Scripts: our own files, plus inline <script> blocks carrying this response's random nonce.
+    # No 'unsafe-inline': an injected <script>, on*= handler or javascript: URL can't run.
     return "; ".join([
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline'",     # page scripts are inline today; no third-party scripts
+        "script-src 'self'" + (f" 'nonce-{nonce}'" if nonce else ""),
         "style-src 'self' 'unsafe-inline'",
         "img-src 'self' data:",
         "font-src 'self' data:",
@@ -75,13 +79,14 @@ class SecurityHeadersMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
+        request.csp_nonce = secrets.token_urlsafe(18)     # templates: <script nonce="{{ request.csp_nonce }}">
         response = self.get_response(request)
         if getattr(response, "embed_allowed", False) and settings.EMBED_ALLOWED_ORIGINS:
             response["Content-Security-Policy"] = content_security_policy(
-                " ".join(["'self'"] + settings.EMBED_ALLOWED_ORIGINS))
+                " ".join(["'self'"] + settings.EMBED_ALLOWED_ORIGINS), request.csp_nonce)
             response.xframe_options_exempt = True
         elif "Content-Security-Policy" not in response:
-            response["Content-Security-Policy"] = content_security_policy()
+            response["Content-Security-Policy"] = content_security_policy(nonce=request.csp_nonce)
         response.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         return response
 
@@ -100,3 +105,18 @@ def client_ip(request):
             except ValueError:
                 pass
     return request.META.get("REMOTE_ADDR") or None
+
+
+class SafeErrorReportFilter(SafeExceptionReporterFilter):
+    """Error reports (ADMINS emails): keep the traceback, drop what could hijack a session or leak a
+    password: every cookie and every frame's local variables. POST fields are hidden too."""
+
+    def get_safe_cookies(self, request):
+        return {k: self.cleansed_substitute for k in getattr(request, "COOKIES", {})}
+
+    def get_traceback_frame_variables(self, request, tb_frame):
+        return []
+
+    def get_post_parameters(self, request):
+        post = getattr(request, "POST", {}) if request is not None else {}
+        return {k: self.cleansed_substitute for k in post}

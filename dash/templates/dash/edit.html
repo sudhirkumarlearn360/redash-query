@@ -232,7 +232,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 {{ sources|json_script:"sd-sources" }}
 {{ param_types|json_script:"sd-ptypes" }}
 {{ range_tokens|json_script:"sd-rtokens" }}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 const IS_READONLY = {{ readonly|yesno:"true,false" }};   // Viewers: run the saved query, nothing else
 // "Add to dashboard": picking "New dashboard…" asks for a name.
 (() => {

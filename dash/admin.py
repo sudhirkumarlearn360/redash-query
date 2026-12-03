@@ -12,8 +12,15 @@ from .models import (Alert, AlertEvent, AuditLog, Dashboard, DataSource, Downloa
                      QueryAnalysis, QueryReview, QueryRun, SSOIdentity, Widget)
 
 
+class _OwnerDeletes:
+    """Everyone else archives in the app; only the Owner may hard-delete here (and that is audit-logged)."""
+
+    def has_delete_permission(self, request, obj=None):
+        return request.user.is_superuser and super().has_delete_permission(request, obj)
+
+
 @admin.register(Query)
-class QueryAdmin(admin.ModelAdmin):
+class QueryAdmin(_OwnerDeletes, admin.ModelAdmin):
     list_display = ["name", "owner", "status", "approved_by", "updated"]
     list_select_related = ["owner", "approved_by"]
     list_filter = ["status"]
@@ -43,7 +50,7 @@ class WidgetInline(admin.TabularInline):
 
 
 @admin.register(Dashboard)
-class DashboardAdmin(admin.ModelAdmin):
+class DashboardAdmin(_OwnerDeletes, admin.ModelAdmin):
     list_display = ["name", "owner", "published", "updated"]
     list_select_related = ["owner"]
     list_filter = ["published"]
@@ -200,7 +207,7 @@ class AlertEventAdmin(_ReadOnly):
 
 
 @admin.register(Alert)
-class AlertAdmin(admin.ModelAdmin):
+class AlertAdmin(_OwnerDeletes, admin.ModelAdmin):
     list_display = ["name", "query", "op", "value", "state", "active", "owner"]
     list_filter = ["state", "active"]
     list_select_related = ["query", "owner"]

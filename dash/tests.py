@@ -4,6 +4,7 @@ from django.contrib.auth.models import Group, User
 from unittest.mock import patch
 
 from django.test import Client, TestCase, override_settings
+from django.utils import timezone
 
 from .models import DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, fingerprint
 from .runner import QueryError, check_sql
@@ -3089,3 +3090,179 @@ class DashboardPhase7Tests(TestCase):
         r = self.client.get(f"/embed/w/{w.pk}/")
         self.assertEqual(r["X-Frame-Options"], "DENY")
         self.assertIn("frame-ancestors 'none'", r["Content-Security-Policy"])
+
+
+# ================================================================ security review round 2
+@override_settings(CACHES=LOCMEM)
+class SecurityHardeningTests(TestCase):
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+        self.ana = _person("ana@careers360.com", role="Analysts")
+
+    # ---- SQL rules
+    def test_sql_tricks_are_refused(self):
+        for sql in ["SELECT `sleep`(1)", "SELECT `get_lock`('x', 0)", "SELECT `load_file`('/etc/passwd')",
+                    "SELECT wait_for_executed_gtid_set('x', 10)",
+                    "SHOW DATABASES WHERE (SELECT COUNT(*) FROM t) >= 0", "SHOW FULL PROCESSLIST",
+                    "SELECT * FROM information_schema.processlist", "EXPLAIN FOR CONNECTION 5",
+                    "SHOW ENGINE INNODB STATUS", "SHOW GRANTS", "WITH a AS (SELECT 1) DELETE FROM t"]:
+            with self.subTest(sql=sql), self.assertRaises(QueryError):
+                check_sql(sql)
+        for sql in ["SHOW TABLES", "SHOW FULL TABLES LIKE 'a%'", "SHOW COLUMNS FROM t", "SHOW CREATE TABLE t",
+                    "SELECT sleep_minutes FROM t", "WITH a AS (SELECT REPLACE(n, 'a', 'b') AS n FROM t) SELECT * FROM a"]:
+            with self.subTest(sql=sql):
+                check_sql(sql)
+
+    # ---- cost estimate
+    def test_dependent_subqueries_count_once_per_row(self):
+        from .analyzer import parse_plan
+        scan = lambda alias: {"access_type": "table", "estimated_rows": 200000.0, "table_name": "big", "alias": alias,
+                              "operation": f"Table scan on {alias}"}
+        sub = {"subquery": True, "dependent": True, "access_type": "aggregate", "estimated_rows": 1.0,
+               "operation": "Aggregate", "inputs": [scan("h")]}
+        v2_where = {"query_plan": {"access_type": "filter", "estimated_rows": 200000.0, "operation": "Filter",
+                                   "inputs": [scan("t"), sub]}}
+        v2_select = {"query_plan": dict(scan("t"), inputs_from_select_list=[dict(sub, subquery_location="projection")])}
+        v1 = {"query_block": {"table": {"table_name": "t", "access_type": "ALL", "rows_examined_per_scan": 200000,
+                                        "rows_produced_per_join": 200000},
+                              "select_list_subqueries": [{"dependent": True, "query_block": {"table": {
+                                  "table_name": "b", "access_type": "ALL", "rows_examined_per_scan": 200000,
+                                  "rows_produced_per_join": 6000}}}]}}
+        for plan in (v2_where, v2_select, v1):
+            self.assertGreater(parse_plan(plan, "SELECT 1")["examined"], 10**10)
+
+    def test_old_plan_format_gives_no_limit_credit_when_filtered(self):
+        from .analyzer import parse_plan
+        from .runner import _mask
+        plan = {"query_block": {"table": {"table_name": "big", "access_type": "ALL", "rows_examined_per_scan": 5_000_000,
+                                          "rows_produced_per_join": 50}}}
+        tricky = "SELECT * FROM big WHERE rare = 42 AND 1 = (SELECT 1 from dual) LIMIT 10"
+        self.assertEqual(parse_plan(plan, _mask(tricky))["examined"], 5_000_000)
+        self.assertTrue(parse_plan(plan, _mask("SELECT id FROM big LIMIT 10"))["early_stop"])
+
+    # ---- approvals
+    @patch("dash.analyzer.analyze")
+    def test_approval_covers_values_only_up_to_what_was_approved(self, analyze):
+        from . import approvals
+        q = Query.objects.create(name="q", sql="SELECT * FROM big", owner=self.ana, status=Query.APPROVED,
+                                 approved_level="slow")
+        q.approved_hash = q.fingerprint
+        q.save()
+        analyze.return_value = {"level": "slow", "label": "", "findings": [], "tables": []}
+        self.assertEqual(approvals.gate(self.ana, q.sql, q.location)[0], approvals.OK)
+        analyze.return_value = {"level": "choke", "label": "", "findings": [], "tables": []}   # e.g. "all years"
+        self.assertEqual(approvals.gate(self.ana, q.sql, q.location)[0], approvals.NEEDS_APPROVAL)
+        q.approved_level, q.archived_at = "choke", timezone.now()                               # archived: no longer counts
+        q.save()
+        self.assertEqual(approvals.gate(self.ana, q.sql, q.location)[0], approvals.NEEDS_APPROVAL)
+
+    def test_parameters_need_defaults_before_approval(self):
+        from . import approvals
+        q = Query.objects.create(name="p", sql="SELECT * FROM big WHERE city = {{ city }}", owner=self.ana,
+                                 params=[{"name": "city", "type": "text"}])
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze), self.assertRaises(approvals.ApprovalError):
+            approvals.request_approval(q, self.ana)
+
+    @override_settings(RUN_CONCURRENCY=1)
+    def test_too_many_runs_at_once_are_refused(self):
+        from . import views
+        held = views._run_slot(self.ana)
+        self.client.force_login(self.ana)
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            r = self.client.post("/api/run/", {"sql": "SELECT 1", "database": "counselqueue"}, content_type="application/json")
+        self.assertEqual(r.status_code, 429)
+        held()
+        self.assertIsNotNone(views._run_slot(self.ana))
+
+    # ---- alerts
+    @override_settings(SSO_ALLOWED_DOMAINS=["careers360.com"])
+    def test_alert_recipients_and_slack_text(self):
+        from . import alerts
+        self.assertEqual(alerts.parse_emails("a@careers360.com"), ["a@careers360.com"])
+        with self.assertRaises(alerts.AlertSetupError):
+            alerts.parse_emails("a@careers360.com, x@gmail.com")
+        self.assertEqual(alerts.slack_text("<!channel> <https://evil|x> & co"),
+                         "&lt;!channel&gt; &lt;https://evil|x&gt; &amp; co")
+
+    def test_alerts_of_turned_off_people_stop(self):
+        from . import alerts
+        from .models import Alert
+        q = Query.objects.create(name="q", sql="SELECT 1", owner=self.ana)
+        a = Alert.objects.create(name="a", query=q, op="gt", value="0", emails="x@careers360.com", owner=self.ana)
+        self.assertTrue(alerts.owner_ok(a))
+        self.ana.groups.set([Group.objects.get(name="Viewers")])
+        a = Alert.objects.get(pk=a.pk)
+        self.assertFalse(alerts.owner_ok(a))
+        with patch.object(alerts, "check") as check:
+            alerts.check_all(q, {"columns": ["x"], "rows": [[5]]})
+        check.assert_not_called()
+
+    def test_only_admins_set_slack_webhooks_and_test_sends_are_limited(self):
+        from .feature_views import AlertForm
+        self.assertTrue(AlertForm(user=self.ana).fields["slack_urls"].disabled)
+        self.assertFalse(AlertForm(user=_person("adm@careers360.com", role="Admins", is_staff=True)).fields["slack_urls"].disabled)
+        from .models import Alert
+        q = Query.objects.create(name="q", sql="SELECT 1", owner=self.ana)
+        a = Alert.objects.create(name="a", query=q, op="gt", value="0", emails="x@careers360.com", owner=self.ana)
+        self.client.force_login(self.ana)
+        with patch("dash.alerts.send", return_value={"email": "sent"}) as send:
+            self.client.post(f"/alerts/{a.pk}/", {"action": "test"})
+            self.client.post(f"/alerts/{a.pk}/", {"action": "test"})          # within a minute: refused
+        self.assertEqual(send.call_count, 1)
+
+    # ---- logs and admin
+    def test_logs_refuse_bulk_edits(self):
+        from .models import AuditLog, LogProtected
+        AuditLog.objects.create(action="x")
+        with self.assertRaises(LogProtected):
+            AuditLog.objects.update(action="y")
+        with self.assertRaises(LogProtected):
+            AuditLog.objects.bulk_update(list(AuditLog.objects.all()), ["action"])
+        QueryReview.objects.filter(pk=0).update(analysis_id=None)      # the one allowed link
+
+    def test_only_the_owner_hard_deletes_in_admin(self):
+        from django.contrib.admin.sites import site
+        from django.test import RequestFactory
+        from .admin import QueryAdmin
+        req = RequestFactory().get("/")
+        req.user = _person("adm@careers360.com", role="Admins", is_staff=True)
+        self.assertFalse(QueryAdmin(Query, site).has_delete_permission(req))
+
+    # ---- web and settings
+    def test_csp_has_a_nonce_and_no_unsafe_inline_scripts(self):
+        self.client.force_login(self.ana)
+        r = self.client.get("/queries/")
+        csp = r["Content-Security-Policy"]
+        script_src = next(p for p in csp.split("; ") if p.startswith("script-src"))
+        self.assertNotIn("unsafe-inline", script_src)
+        nonce = script_src.split("'nonce-")[1].rstrip("'")
+        self.assertContains(r, f'<script nonce="{nonce}">')
+        self.assertNotEqual(nonce, self.client.get("/queries/")["Content-Security-Policy"].split("'nonce-")[1])
+
+    def test_decide_never_redirects_to_another_site(self):
+        from .views import _local_next
+        self.assertEqual(_local_next("/approvals/"), "/approvals/")
+        for bad in ["https://evil.com", "//evil.com", "/\\evil.com", ""]:
+            self.assertEqual(_local_next(bad), "")
+
+    def test_settings_checks(self):
+        import settings as s
+        from django.core.exceptions import ImproperlyConfigured
+        self.assertEqual(s.check_embed_origins(["https://intranet.careers360.com", "http://localhost:8001"]), [])
+        for bad in ["*", "https:", "https://a.com; script-src *", "https://a.com/path"]:
+            self.assertTrue(s.check_embed_origins([bad]), bad)
+        args = dict(production=False, debug=False, secret_key="dev-only-change-me", app_db_mysql=False,
+                    redis_url="", data_source_key="")
+        self.assertTrue(s.check_production(**args))                           # DEBUG=0 anywhere: real secret
+        self.assertIn("'*'", " ".join(s.check_production(**dict(args, production=True), allowed_hosts=["*"])))
+        with patch.dict("os.environ", {"SD_TEST_BOOL": "y"}), self.assertRaises(ImproperlyConfigured):
+            s.env_bool("SD_TEST_BOOL")
+
+    def test_error_reports_hide_cookies_and_variables(self):
+        from django.test import RequestFactory
+        from .security import SafeErrorReportFilter
+        req = RequestFactory().get("/", HTTP_COOKIE="sessionid=abc123; csrftoken=x")
+        f = SafeErrorReportFilter()
+        self.assertNotIn("abc123", str(f.get_safe_cookies(req)))
+        self.assertEqual(f.get_traceback_frame_variables(req, None), [])

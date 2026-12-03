@@ -26,7 +26,17 @@ def parse_emails(text):
     bad = [e for e in emails if not EMAIL_RE.match(e)]
     if bad:
         raise AlertSetupError(f"Not an email address: {', '.join(bad[:3])}")
+    # Company addresses only (the sign-in domains): alerts carry query data and go out from our mail server.
+    allowed = settings.SSO_ALLOWED_DOMAINS
+    outside = [e for e in emails if allowed and e.rsplit("@", 1)[1].lower() not in allowed]
+    if outside:
+        raise AlertSetupError(f"Only company addresses (@{', @'.join(allowed)}): {', '.join(outside[:3])}")
     return emails[:50]
+
+
+def slack_text(message):
+    """Slack reads & < > as markup (<!channel>, <url|label>): escape them so names and values are plain text."""
+    return message.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def parse_slack(text):
@@ -80,7 +90,8 @@ def describe(alert, state, value):
     what = f"“{alert.column or 'first column'}” {cond}" + (f" {alert.value}" if alert.op not in ("changed", "no_rows") else "")
     head = {"triggered": "TRIGGERED", "ok": "back to normal", "unknown": "can't be checked"}[state]
     link = f"{settings.SITE_URL}/query/{alert.query_id}/" if settings.SITE_URL else ""
-    return (f"Alert “{alert.name}” {head}: {what}. Value now: {value or '—'}.\n"
+    value = str(value)[:200] if value not in (None, "") else "—"
+    return (f"Alert “{alert.name}” {head}: {what}. Value now: {value}.\n"
             f"Query: {alert.query.name}{(' ' + link) if link else ''}")
 
 
@@ -99,7 +110,7 @@ def send(alert, message):
         status = "failed"
         for attempt in range(2):                               # one retry
             try:
-                r = requests.post(url, json={"text": message}, timeout=10, allow_redirects=False)
+                r = requests.post(url, json={"text": slack_text(message)}, timeout=10, allow_redirects=False)
                 status = "sent" if r.status_code < 300 else f"failed: HTTP {r.status_code}"
                 if r.status_code < 500:
                     break
@@ -128,8 +139,16 @@ def check(alert, data, now=None):
     return state
 
 
+def owner_ok(alert):
+    """Alerts of people who were turned off or lost Analyst rights stop sending."""
+    owner = alert.owner
+    return owner is not None and owner.is_active and owner.has_perm("dash.run_adhoc")
+
+
 def check_all(query, data):
-    for alert in query.alerts.filter(active=True):
+    for alert in query.alerts.filter(active=True).select_related("owner"):
+        if not owner_ok(alert):
+            continue
         try:
             check(alert, data)
         except Exception:                                      # noqa: BLE001 - one alert never breaks others

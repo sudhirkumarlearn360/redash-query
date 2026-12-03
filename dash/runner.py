@@ -13,6 +13,8 @@ from django.core.cache import cache
 ALLOWED = {"SELECT", "WITH", "SHOW", "DESCRIBE", "DESC", "EXPLAIN"}
 # Already ends with LIMIT n / LIMIT n, m / LIMIT n OFFSET m?
 ENDS_WITH_LIMIT = re.compile(r"\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$", re.I)
+SHOW_FORMS = re.compile(r"\s*show\s+(full\s+)?(tables|columns|fields|index|indexes|keys|databases|schemas|"
+                        r"table\s+status|create\s+(table|view))\b", re.I)
 # Constructs refused outright, so our MySQL-rules lexer (_mask) never has to guess:
 BLOCK_COMMENT = re.compile(r"/\*")                       # incl. /*! */ which MySQL runs as code
 DASH_NO_SPACE = re.compile(r"--(?![ \t\r\n]|$)")         # "--x" is code in MySQL, looks like a comment
@@ -21,9 +23,16 @@ CONTROL_CHARS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # and the server's own system schemas. Checked on the raw text AND on the masked text.
 FORBIDDEN = [
     (re.compile(r"\binto\s+(outfile|dumpfile)\b", re.I), "Writing to files is not allowed."),
-    (re.compile(r"\bload_file\s*\(", re.I), "Reading server files is not allowed."),
+    # A quoted name (`sleep`(5)) still calls the built-in function, so quotes are allowed in the match.
+    (re.compile(r"[`\"]?\bload_file\b[`\"]?\s*\(", re.I), "Reading server files is not allowed."),
     (re.compile(r"\bfor\s+(update|share)\b|\block\s+in\s+share\s+mode\b", re.I), "Locking reads are not allowed."),
-    (re.compile(r"\b(get_lock|release_lock|sleep|benchmark)\s*\(", re.I), "That function is not allowed."),
+    (re.compile(r"[`\"]?\b(get_lock|release_lock|release_all_locks|is_free_lock|is_used_lock|sleep|benchmark|"
+                r"wait_for_executed_gtid_set|source_pos_wait|master_pos_wait)\b[`\"]?\s*\(", re.I),
+     "That function is not allowed."),
+    # Other sessions' SQL (and the values in it) and lock details.
+    (re.compile(r"\b(processlist|innodb_trx|innodb_lock_waits|data_locks|data_lock_waits)\b|"
+                r"\bexplain\s+(format\s*=\s*\w+\s+)?for\s+connection\b|\bshow\s+engine\b", re.I),
+     "Looking at other sessions is not allowed."),
     (re.compile(r"[`\"]?\b(mysql|performance_schema|sys)\b[`\"]?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
     # EXPLAIN ANALYZE really executes the query, which would sidestep the heavy-query approval.
     (re.compile(r"^\s*(explain|describe|desc)\b[\s\S]*?\banalyze\b", re.I),
@@ -131,6 +140,14 @@ def check_sql(sql):
     first = re.match(r"\s*([A-Za-z]+)", masked[a:b])
     if not first or first.group(1).upper() not in ALLOWED:
         raise QueryError(f"Only read-only statements are allowed ({', '.join(sorted(ALLOWED))}).")
+    stmt = masked[a:b]
+    if first.group(1).upper() == "SHOW":
+        # SHOW isn't covered by max_execution_time and SHOW ... WHERE takes subqueries: plain forms only.
+        if not SHOW_FORMS.match(stmt) or "(" in stmt or re.search(r"\bselect\b", stmt, re.I):
+            raise QueryError("Only simple SHOW TABLES / DATABASES / COLUMNS / INDEX / CREATE TABLE "
+                             "(with LIKE) are allowed. Use SELECT on information_schema for more.")
+    if first.group(1).upper() == "WITH" and re.search(r"\b(update|delete|insert)\b|\breplace\s+into\b", stmt, re.I):
+        raise QueryError("Only read-only statements are allowed.")
     # Fail closed: block if the raw text, the comment-free masked text, OR the extracted statement
     # matches. The statement on its own matters for anchored rules: "; EXPLAIN ANALYZE ..." starts
     # with an empty statement, but what runs is the EXPLAIN ANALYZE.

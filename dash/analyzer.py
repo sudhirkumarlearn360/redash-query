@@ -22,7 +22,7 @@ LABELS = {
 }
 BLOCKING = {"sort", "aggregate", "temp_table_aggregate", "window", "materialize", "group"}
 SMALL_TABLE = 10_000
-ANALYZER_VERSION = 8   # bump when the rules change, so cached results are recomputed
+ANALYZER_VERSION = 9   # bump when the rules change, so cached results are recomputed
 BIG_SORT = 100_000
 
 
@@ -51,8 +51,9 @@ def _walk_v2(node, nodes, parent=None):
     if parent is not None and parent.get("access_type") == "filter":
         entry["filter_cols"] = parent.get("filter_columns", [])
     nodes.append(entry)
-    if not children:
-        return rows, rows
+    # Subqueries are walked separately: a DEPENDENT one runs once per row it is checked against.
+    subs = [c for c in children if c.get("subquery")]
+    children = [c for c in children if not c.get("subquery")]
     results = []
     for i, child in enumerate(children):
         before = len(nodes)
@@ -70,6 +71,8 @@ def _walk_v2(node, nodes, parent=None):
                                  and min(p for _, p in results) >= 100)
     else:
         examined = sum(e for e, _ in results)
+    if not children:
+        return _add_subqueries(node, subs, rows, rows, rows, nodes)
     produced = rows or results[-1][1]
     if access == "limit" and _simple_read(node):
         # Only a plain single-table read really stops after N rows. With a filter or a join,
@@ -79,6 +82,14 @@ def _walk_v2(node, nodes, parent=None):
         stopped = float(node.get("limit", 0)) * e / max(p, 1)                    # stops early
         if stopped < examined:
             examined, entry["early_stop"] = stopped, True
+    return _add_subqueries(node, subs, examined, produced, results[0][1], nodes)
+
+
+def _add_subqueries(node, subs, examined, produced, fed, nodes):
+    """Condition subqueries run per row fed into this node, select-list ones per row it produces."""
+    for sub, per in [(s, fed) for s in subs] + [(s, produced) for s in node.get("inputs_from_select_list", [])]:
+        e, _ = _walk_v2(sub, nodes)
+        examined += e * max(per, 1) if sub.get("dependent") else e
     return examined, produced
 
 
@@ -110,34 +121,48 @@ def _has_blocking(node):
 V1_ACCESS = {"ALL": "full_scan", "index": "index_scan", "range": "range", "index_merge": "range"}
 
 
-def _walk_v1(obj, nodes, flags):
-    """Collect tables from a v1 plan. Returns rows examined."""
+def _walk_v1(obj, nodes, flags, rows_in=1.0):
+    """Collect tables from a v1 plan. Returns rows examined. rows_in = how many times this part runs
+    per outer row; DEPENDENT subqueries are counted once per row they are checked against."""
     examined = 0.0
-    if isinstance(obj, dict):
-        if obj.get("using_filesort"):
-            flags["sort"] = True
-        if obj.get("using_temporary_table"):
-            flags["temp"] = True
-        if "nested_loop" in obj:
-            produced = 1.0
-            for i, item in enumerate(obj["nested_loop"]):
-                t = item.get("table", {})
-                per_scan = float(t.get("rows_examined_per_scan") or 0)
-                examined += per_scan * max(produced, 1)
-                _add_v1_table(t, nodes, inner=i > 0 and "using_join_buffer" not in t)
-                produced = float(t.get("rows_produced_per_join") or produced)
-                examined += _walk_v1({k: v for k, v in t.items() if k != "table_name"}, nodes, flags)
-            return examined
-        if "table" in obj and isinstance(obj["table"], dict):
-            t = obj["table"]
-            examined += float(t.get("rows_examined_per_scan") or 0)
-            _add_v1_table(t, nodes, inner=False)
-        for k, v in obj.items():
-            if k not in ("table", "nested_loop"):
-                examined += _walk_v1(v, nodes, flags)
-    elif isinstance(obj, list):
-        for v in obj:
-            examined += _walk_v1(v, nodes, flags)
+    if not isinstance(obj, (dict, list)):
+        return 0.0
+    if isinstance(obj, list):
+        return sum(_walk_v1(v, nodes, flags, rows_in) for v in obj)
+    if obj.get("using_filesort"):
+        flags["sort"] = True
+    if obj.get("using_temporary_table"):
+        flags["temp"] = True
+    rows_out = None
+    if "nested_loop" in obj:
+        produced = 1.0
+        for i, item in enumerate(obj["nested_loop"]):
+            t = item.get("table", {})
+            per_scan = float(t.get("rows_examined_per_scan") or 0)
+            examined += per_scan * max(produced, 1)
+            _add_v1_table(t, nodes, inner=i > 0 and "using_join_buffer" not in t)
+            examined += _walk_v1({k: v for k, v in t.items() if k != "table_name"}, nodes, flags,
+                                 per_scan * max(produced, 1))
+            produced = float(t.get("rows_produced_per_join") or produced)
+        rows_out = produced
+    if "table" in obj and isinstance(obj["table"], dict):
+        t = obj["table"]
+        per_scan = float(t.get("rows_examined_per_scan") or 0)
+        examined += per_scan
+        _add_v1_table(t, nodes, inner=False)
+        # attached / derived subqueries live INSIDE the table entry
+        examined += _walk_v1({k: v for k, v in t.items() if k != "table_name"}, nodes, flags, per_scan)
+        rows_out = float(t.get("rows_produced_per_join") or per_scan)
+    per_row = rows_out if rows_out is not None else rows_in
+    for k, v in obj.items():
+        if k in ("table", "nested_loop"):
+            continue
+        if k.endswith("subqueries") and isinstance(v, list):
+            for sub in v:
+                e = _walk_v1(sub, nodes, flags)
+                examined += e * max(per_row, 1) if isinstance(sub, dict) and sub.get("dependent") else e
+        else:
+            examined += _walk_v1(v, nodes, flags, per_row)
     return examined
 
 
@@ -164,9 +189,12 @@ def parse_plan(plan, masked_sql=""):
     flags = {"sort": False, "temp": False, "early_stop": False}   # v1
     examined = _walk_v1(plan.get("query_block", plan), nodes, flags)
     m = re.search(r"\blimit\s+(\d+)\s*$", masked_sql.strip(), re.I)
-    simple = len(nodes) == 1 and not re.search(r"\b(where|having|join|order\s+by|group\s+by|distinct|union)\b|,",
-                                                re.sub(r"\blimit\s+\d+\s*$", "", masked_sql.split("from", 1)[-1],
-                                                       flags=re.I), re.I)
+    # Credit only for "SELECT cols FROM one_table [LIMIT n]": no filter, subquery, join, sort or grouping
+    # anywhere (checked on the whole statement, case-insensitively).
+    after_from = re.split(r"\bfrom\b", masked_sql, maxsplit=1, flags=re.I)[-1]
+    simple = (len(nodes) == 1 and "(" not in after_from and len(re.findall(r"\bselect\b", masked_sql, re.I)) == 1
+              and not re.search(r"\b(where|having|join|order\s+by|group\s+by|distinct|union)\b|,",
+                                re.sub(r"\blimit\s+\d+\s*$", "", after_from, flags=re.I), re.I))
     if m and simple and not flags["sort"] and not flags["temp"]:
         stopped = float(m.group(1)) * 10                     # no sort: MySQL stops near the LIMIT
         if stopped < examined:

@@ -320,9 +320,13 @@ class AlertForm(forms.ModelForm):
         widgets = {"emails": forms.TextInput(attrs={"placeholder": "a@careers360.com, b@careers360.com"}),
                    "slack_urls": forms.Textarea(attrs={"rows": 2, "placeholder": "https://hooks.slack.com/services/…"})}
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.user = user
         self.fields["query"].queryset = Query.objects.filter(archived_at__isnull=True).order_by("name")
+        if user is not None and not user.is_staff:     # webhooks can point anywhere in Slack: Admins only
+            self.fields["slack_urls"].disabled = True
+            self.fields["slack_urls"].help_text = "Only an Admin can add Slack webhooks."
 
     def clean_emails(self):
         try:
@@ -364,15 +368,19 @@ def alerts_page(request, pk=None):
     initial = {}
     if not alert and request.GET.get("query", "").isdigit():
         initial = {"query": int(request.GET["query"]), "name": ""}
-    form = AlertForm(request.POST or None, instance=alert, initial=initial)
+    form = AlertForm(request.POST or None, instance=alert, initial=initial, user=request.user)
     if request.method == "POST":
         action = request.POST.get("action", "save")
         if alert and action == "delete":
-            audit.log("alert.delete", alert, changes={"deleted": {"name": alert.name, "query": alert.query_id}})
-            alert.delete()
+            alert.delete()                          # audit-logged by the signal (alert.delete)
             messages.success(request, "Alert deleted. Its history is kept.")
             return redirect("alerts")
         if alert and action == "test":
+            from django.core.cache import cache
+            if not cache.add(f"sd:alert-test:{request.user.pk}", 1, 60):       # one test a minute per person
+                messages.error(request, "You sent a test less than a minute ago. Try again shortly.")
+                return redirect("alert_edit", alert.pk)
+            audit.log("alert.test", alert)
             sent = alerts_mod().send(alert, f"Test from Simple Dash: alert “{alert.name}” can reach you.")
             ok = sent and all(v == "sent" for v in sent.values())
             (messages.success if ok else messages.error)(
@@ -383,7 +391,6 @@ def alerts_page(request, pk=None):
             if not obj.owner_id:
                 obj.owner = request.user
             obj.save()
-            audit.log("alert.save", obj, changes={"query": obj.query_id, "condition": f"{obj.column} {obj.op} {obj.value}"})
             note = "" if obj.query.schedule else " Note: its query has no schedule yet, so it isn't checked until you schedule it."
             messages.success(request, f"Saved alert “{obj.name}”.{note}")
             return redirect("alerts")

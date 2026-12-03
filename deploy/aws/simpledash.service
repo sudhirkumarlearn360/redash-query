@@ -22,7 +22,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/var/lib/simpledash __SRC__
+ReadWritePaths=/var/lib/simpledash      # the only place the app writes (code is read-only)
 ProtectKernelTunables=true
 ProtectControlGroups=true
 

@@ -297,6 +297,12 @@ function pivot(el, cols, rows, xi, gi, yi, opts) {
   renderTable(box, {columns: [cols[xi], ...colKeys.map(String), "Total"], rows: tableRows}, opts);
 }
 
+// <a data-back>: go back one page (no javascript: URLs, so the CSP can forbid inline script)
+document.addEventListener("click", e => {
+  const a = e.target.closest && e.target.closest("a[data-back]");
+  if (a) { e.preventDefault(); history.back(); }
+});
+
 // ---- confirmations, busy buttons, keyboard access (every page)
 // <form data-confirm="…"> or <button data-confirm="…">: ask first. Then the clicked button shows it is
 // working and can't be pressed twice (re-enabled if the page is shown again from the back button).

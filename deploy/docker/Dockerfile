@@ -10,10 +10,11 @@ RUN python -m venv /venv && /venv/bin/pip install --no-cache-dir --upgrade pip w
 FROM python:3.12-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libmariadb3 curl \
     && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --create-home --home-dir /app --shell /usr/sbin/nologin simpledash \
-    && mkdir -p /data/static /data/tmp && chown -R simpledash:simpledash /data
+    && useradd --system --home-dir /data --shell /usr/sbin/nologin simpledash \
+    && mkdir -p /data/static /data/tmp && chown -R simpledash:simpledash /data && chmod 750 /data
 COPY --from=build /venv /venv
-COPY --chown=simpledash:simpledash . /app
+# Code and packages belong to root: the app can read them but never change them (only /data is writable).
+COPY . /app
 WORKDIR /app
 ENV PATH=/venv/bin:$PATH PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 \
     STATIC_ROOT=/data/static DOWNLOAD_TMP_DIR=/data/tmp TMPDIR=/data/tmp GUNICORN_BIND=0.0.0.0:8000

@@ -199,7 +199,7 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
 {% endblock %}
 
 {% block js %}
-<script>
+<script nonce="{{ request.csp_nonce }}">
 function ago(iso) {
   const s = Math.round((Date.now() - new Date(iso)) / 1000);
   return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";

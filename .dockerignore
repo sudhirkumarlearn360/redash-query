@@ -1,12 +1,16 @@
-.env
-.env.*
+# Secrets and local data never go into the image (patterns apply at any depth).
+**/.env
+**/.env.*
 !.env.example
-deploy/docker/.env.docker
+!deploy/docker/.env.docker.example
+**/*.sqlite3*
+**/.cache/
+**/__pycache__/
+**/*.pyc
+**/*.log
+**/node_modules/
 .venv/
-.cache/
-__pycache__/
-*.pyc
-app.sqlite3*
 staticfiles/
-*.log
 .git/
+e2e/
+dash/jstests/

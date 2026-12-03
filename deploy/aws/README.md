@@ -45,6 +45,10 @@ Follow the steps in order. Every command is copy-paste. Time: about 1 hour the f
 
 MySQL (3306) and Redis (6379) on the EC2 listen on localhost only. Never open them in a security group.
 
+Keep the ALB's **X-Forwarded-For header** setting at its default, **Append**, and `TRUSTED_PROXY_HOPS=1`.
+The app takes the visitor's IP (audit log, sign-in events) from the last entry the ALB adds. That's
+also why port 80 must accept only the ALB: anyone else could send a fake header.
+
 ## 3. Certificate (ACM)
 **Certificate Manager → Request → Public certificate:**
 1. Enter `dash.careers360.com`.
@@ -90,18 +94,22 @@ sudo REPO_URL=git@github.com:<you>/<repo>.git BRANCH=<branch> DOMAIN=dash.career
 **What `bootstrap.sh` sets up:**
 - **Packages:** Python, MySQL, Redis and nginx.
 - **App database:** the `simpledash` database and user, with a random password.
-- **Service user** `simpledash`, folders under `/opt/simpledash` and `/var/lib/simpledash`, and a
-  Python venv.
+- **Service user** `simpledash` (no login shell), folders under `/opt/simpledash` and
+  `/var/lib/simpledash`, and a Python venv.
+- **Who owns what:** the code, the venv and `.env` belong to **root**. The app can read them but never
+  change them; it writes only to `/var/lib/simpledash`. So upgrades run with `sudo`.
+- **Redis** with a random password (it's in `REDIS_URL`).
 - **`.env`** with production values, plus newly generated `SECRET_KEY` and `DATA_SOURCE_KEY`.
 - **Services:** systemd units, the nginx site and the nightly backup timer.
 
 **If the repository is private,** the first run stops and prints a public key:
-1. Add it in GitHub: **repo → Settings → Deploy keys → Add deploy key**, read-only.
+1. Add it in GitHub: **repo → Settings → Deploy keys → Add deploy key**, read-only. (The key is
+   `/etc/simpledash/deploy_key`, readable by root only.)
 2. Run the same command again.
 
 ## 8. Fill in `.env`
 ```bash
-sudo -u simpledash nano $(cat /opt/simpledash/.src)/.env
+sudo nano $(cat /opt/simpledash/.src)/.env
 ```
 
 **Set these:**
@@ -143,7 +151,7 @@ add `https://dash.careers360.com/login/google/callback/`.
 
 ## 11. Start it
 ```bash
-sudo -u simpledash $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh
+sudo $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh
 ```
 
 **What it does, in order:**
@@ -201,25 +209,27 @@ Then delete the JSON file. It contains your data.
 
 ## Updating to a new version
 ```bash
-sudo -u simpledash $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh            # same branch
-sudo -u simpledash $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh <branch>   # switch branch
+sudo $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh            # same branch
+sudo $(cat /opt/simpledash/.src)/deploy/aws/upgrade.sh <branch>   # switch branch
 ```
 
 It always takes a backup before migrating.
 
 ## Backups
 - **Nightly:** a `mysqldump` of the app database at 02:30, kept for 14 days in
-  `/var/lib/simpledash/backups`.
+  `/var/lib/simpledash/backups` (readable by the app user only). Sign-in sessions are left out, so
+  a restore signs everyone out.
   - Check it: `systemctl list-timers simpledash-backup.timer`.
   - Run one now: `sudo systemctl start simpledash-backup`.
 - **Copy to S3:**
   1. Put `S3_BACKUP_URI=s3://your-bucket/simpledash/` in `/etc/simpledash/backup.env`.
-  2. Give the instance role `s3:PutObject` on that bucket.
+  2. Give the instance role `s3:PutObject` on that bucket, plus `kms:GenerateDataKey` (copies are
+     encrypted with KMS). Block public access on the bucket.
   3. Install the AWS CLI (`sudo snap install aws-cli --classic`).
 - **Whole-disk snapshots:** also turn on **AWS Backup** daily EBS snapshots for the instance.
 
 ## Rolling back
-- **Code only:** in the app folder run `git log --oneline` and `git checkout <previous-commit>`,
+- **Code only:** in the app folder run `sudo git log --oneline` and `sudo git checkout <previous-commit>`,
   then `sudo systemctl restart simpledash simpledash-scheduler`.
 - **Data too:** `sudo $(cat /opt/simpledash/.src)/deploy/aws/restore.sh /var/lib/simpledash/backups/<file>.sql.gz`.
 
@@ -229,6 +239,9 @@ journalctl -u simpledash -f              # web requests and errors
 journalctl -u simpledash-scheduler -f    # scheduled refresh and alerts
 sudo tail -f /var/log/nginx/error.log
 ```
+
+One-time sign-in links never appear in these logs: nginx and gunicorn replace the token with `…`.
+If you turn on ALB access logs, those do contain it; links expire after 10 minutes and work once.
 
 In the app itself:
 - **Admin → Audit log:** who changed what.

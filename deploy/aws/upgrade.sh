@@ -1,31 +1,36 @@
 #!/usr/bin/env bash
-# Deploy the latest code (also the first start after bootstrap). Run as the app user:
-#   sudo -u simpledash /opt/simpledash/app/deploy/aws/upgrade.sh [branch]
+# Deploy the latest code (also the first start after bootstrap). Run as root:
+#   sudo /opt/simpledash/app/deploy/aws/upgrade.sh [branch]
+# Code and packages stay owned by root (the app can't change them); Django commands run as the app user.
 set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Run with sudo: sudo $0 $*"; exit 1; }
 BASE=/opt/simpledash
 SRC=$(cat "$BASE/.src" 2>/dev/null || echo "$BASE/app")
+APP_USER=simpledash
 BRANCH="${1:-}"
 cd "$SRC"
+as_app() { runuser -u "$APP_USER" -- "$BASE/venv/bin/python" manage.py "$@"; }
 
 echo "==> Code"
 git fetch --quiet origin
 if [ -n "$BRANCH" ]; then git checkout --quiet "$BRANCH"; fi
 git pull --ff-only --quiet
+chmod -R go-w "$(git rev-parse --show-toplevel)"
 echo "    now at $(git log --oneline -1)"
 
 echo "==> Backup before migrating"
-"$SRC/deploy/aws/backup.sh" || echo "    (backup failed - continuing; check /etc/simpledash/backup.cnf)"
+systemctl start simpledash-backup.service || echo "    (backup failed - continuing; see: journalctl -u simpledash-backup)"
 
 echo "==> Python packages"
 "$BASE/venv/bin/pip" install --quiet -r requirements.txt
 
 echo "==> Database migrations and static files"
-"$BASE/venv/bin/python" manage.py migrate --noinput
-"$BASE/venv/bin/python" manage.py collectstatic --noinput --verbosity 0
-"$BASE/venv/bin/python" manage.py check --deploy --fail-level ERROR
+as_app migrate --noinput
+as_app collectstatic --noinput --verbosity 0
+as_app check --deploy --fail-level ERROR
 
 echo "==> Restart"
-sudo systemctl restart simpledash simpledash-scheduler
+systemctl restart simpledash simpledash-scheduler
 for i in $(seq 1 20); do
   if curl -fs --unix-socket /run/simpledash/gunicorn.sock http://localhost/healthz >/dev/null 2>&1; then break; fi
   sleep 1
@@ -33,5 +38,5 @@ done
 curl -fs --unix-socket /run/simpledash/gunicorn.sock http://localhost/healthz && echo
 
 echo "==> Doctor"
-"$BASE/venv/bin/python" manage.py doctor || true
+as_app doctor || true
 echo "Deployed. From your laptop: deploy/smoke_test.sh https://<your domain>"

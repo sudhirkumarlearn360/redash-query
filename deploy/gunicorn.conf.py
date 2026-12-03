@@ -6,6 +6,9 @@ while one request waits on MySQL. Keep the ALB idle timeout and nginx proxy_read
 """
 import multiprocessing
 import os
+import re
+
+from gunicorn.glogging import Logger
 
 bind = os.environ.get("GUNICORN_BIND", "unix:/run/simpledash/gunicorn.sock")
 worker_class = "gthread"
@@ -20,3 +23,18 @@ accesslog = "-"                # stdout -> journald / docker logs
 errorlog = "-"
 loglevel = os.environ.get("GUNICORN_LOG_LEVEL", "info")
 forwarded_allow_ips = os.environ.get("FORWARDED_ALLOW_IPS", "127.0.0.1")
+
+
+class RedactingLogger(Logger):
+    """Access log lines never contain one-time sign-in tokens (/login/link/<token>/)."""
+    TOKEN = re.compile(r"/login/link/[^/\s?]+")
+
+    def atoms(self, resp, req, environ, request_time):
+        atoms = super().atoms(resp, req, environ, request_time)
+        for key, value in atoms.items():
+            if isinstance(value, str) and "/login/link/" in value:
+                atoms[key] = self.TOKEN.sub("/login/link/…", value)
+        return atoms
+
+
+logger_class = RedactingLogger

@@ -127,6 +127,9 @@ class Query(models.Model):
     approved_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                     on_delete=models.SET_NULL, related_name="approved_queries")
     approved_at = models.DateTimeField(null=True, blank=True)
+    # Health level the approver saw (default values). Other values that make the query heavier than
+    # this aren't covered by the approval. Empty = approved before this was recorded.
+    approved_level = models.CharField(max_length=20, blank=True)
     review_note = models.TextField(blank=True)
     health_level = models.CharField(max_length=12, blank=True, help_text="Last health check result")
     health_checked_at = models.DateTimeField(null=True, blank=True)
@@ -218,6 +221,18 @@ class NoDeleteQuerySet(models.QuerySet):
         raise LogProtected("Logs are kept forever and can't be deleted.")
 
 
+class AppendOnlyQuerySet(NoDeleteQuerySet):
+    """Bulk edits are refused too, except the model's LINK_FIELDS (e.g. attaching an AI review)."""
+
+    def update(self, **kwargs):
+        if not set(kwargs) <= set(getattr(self.model, "LINK_FIELDS", ())):
+            raise LogProtected("Log entries can't be changed once written.")
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise LogProtected("Log entries can't be changed once written.")
+
+
 class NoDeleteModel(models.Model):
     """Rows can't be deleted (one by one or in bulk)."""
     objects = NoDeleteQuerySet.as_manager()
@@ -230,7 +245,10 @@ class NoDeleteModel(models.Model):
 
 
 class AppendOnlyModel(NoDeleteModel):
-    """Log rows: written once, never edited or deleted."""
+    """Log rows: written once, never edited or deleted (one by one or in bulk). The real guarantee in
+    production is the database login (see deploy/aws/README.md); this stops mistakes in code."""
+    objects = AppendOnlyQuerySet.as_manager()
+    LINK_FIELDS = ()
 
     class Meta:
         abstract = True
@@ -243,6 +261,7 @@ class AppendOnlyModel(NoDeleteModel):
 
 class QueryReview(AppendOnlyModel):
     """Audit trail of every approval action."""
+    LINK_FIELDS = ("analysis_id", "analysis")
 
     ACTIONS = [(a, a) for a in ("edited", "requested", "approved", "rejected", "revoked", "reset", "grandfathered")]
 

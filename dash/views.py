@@ -490,6 +490,12 @@ def can_change(user, query):
     return user.is_staff or query.owner_id == user.id
 
 
+def _local_next(url):
+    """Only same-site paths ("/query/5/"), never another site."""
+    from django.utils.http import url_has_allowed_host_and_scheme
+    return url if url and url.startswith("/") and url_has_allowed_host_and_scheme(url, allowed_hosts=None) else ""
+
+
 def _is_analyst(user):
     return user.has_perm("dash.run_adhoc")
 
@@ -597,7 +603,7 @@ def decide(request, pk):
         messages.success(request, f"“{q.name}” is now {q.get_status_display().lower()}.")
     except approvals.ApprovalError as e:
         messages.error(request, str(e))
-    return redirect(request.POST.get("next") or "approvals")
+    return redirect(_local_next(request.POST.get("next")) or "approvals")
 
 
 @login_required
@@ -675,6 +681,9 @@ def run_adhoc(request):
     run = QueryRun(user=request.user, query=saved, database=loc, sql=sql, sql_hash=fingerprint(loc, sql),
                    override=verdict == approvals.OVERRIDE, params=bound[2], source="editor")
     run_id = str(body.get("run_id") or "")[:64] or None
+    release = _run_slot(request.user)
+    if release is None:
+        return JsonResponse({"error": BUSY}, status=429)
     start = time.monotonic()
     try:
         data = runner.run(bound[0], loc or None, limit=limit, args=bound[1], run_id=run_id, user_id=request.user.pk)
@@ -688,6 +697,8 @@ def run_adhoc(request):
         run.ok, run.error = False, str(e)
         resp = JsonResponse({"error": str(e), "health": health, "code": e.code if isinstance(e.code, str) else None},
                             status=400)
+    finally:
+        release()
     run.duration_ms = int((time.monotonic() - start) * 1000)
     run.save()
     return resp
@@ -744,6 +755,10 @@ def run_saved(request, pk):
             time.sleep(0.3)
             if (data := cache.get(key)) is not None:
                 return JsonResponse(data)
+    release = _run_slot(request.user)
+    if release is None:
+        cache.delete(lock)
+        return JsonResponse({"error": BUSY}, status=429)
     try:
         data = runner.run(bound[0], q.location or None, args=bound[1])
     except runner.ResultTooLarge as e:
@@ -751,6 +766,7 @@ def run_saved(request, pk):
     except runner.QueryError as e:
         return JsonResponse({"error": str(e)}, status=400)
     finally:
+        release()
         cache.delete(lock)
     data["fetched_at"] = timezone.now().isoformat()
     data["params"] = bound[2]
@@ -805,14 +821,26 @@ def analyze_ai(request):
 # ---------------------------------------------------------------- downloads
 def _download_slot(user):
     """At most DOWNLOAD_CONCURRENCY downloads at once per user. -> release() or None when full."""
-    key = f"sd:dl-active:{user.pk}"
-    cache.add(key, 0, 900)                       # expires on its own if a worker dies mid-download
+    return _slot(f"sd:dl-active:{user.pk}", settings.DOWNLOAD_CONCURRENCY, 900)
+
+
+def _run_slot(user):
+    """At most RUN_CONCURRENCY queries running at once per person (dashboards load 4 at a time), so
+    one person can't tie up every web thread and the production MySQL. -> release() or None."""
+    return _slot(f"sd:run-active:{user.pk}", settings.RUN_CONCURRENCY, settings.QUERY_TIMEOUT_MS // 1000 + 60)
+
+
+BUSY = "You have too many queries running at once. Wait for one to finish, then try again."
+
+
+def _slot(key, limit, ttl):
+    cache.add(key, 0, ttl)                       # expires on its own if a worker dies mid-run
     try:
         active = cache.incr(key)
     except ValueError:
-        cache.set(key, 1, 900)
+        cache.set(key, 1, ttl)
         active = 1
-    if active > settings.DOWNLOAD_CONCURRENCY:
+    if active > limit:
         cache.decr(key)
         return None
 

@@ -35,11 +35,12 @@ A small, self-hosted Redash-style tool for the team.
   - version history with diff and restore;
   - fork, tags, favorites, archive instead of delete;
   - **schedules** (every 15 / 30 min, hourly, daily, weekly) with stored results;
-  - **alerts** by email or Slack.
+  - **alerts** by email (company addresses only) or Slack (webhooks are added by an Admin).
 - **Safety:**
-  - read-only sessions and time limits on MySQL;
+  - read-only sessions and time limits on MySQL; no file access, locks, `SLEEP` or other people's
+    sessions; at most `RUN_CONCURRENCY` queries running at once per person;
   - a health check (EXPLAIN) on every run: **heavy queries need an approver** before anyone can run
-    them;
+    them. An approval covers the parameter values the approver saw, or lighter ones;
   - an optional Claude AI review;
   - Google-only sign-in, roles (Owner, Admin, Approver, Analyst, Viewer);
   - a permanent audit log.
