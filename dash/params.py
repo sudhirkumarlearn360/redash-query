@@ -55,9 +55,11 @@ def _segments(sql):
             push("string", i, j + 1)
             i = start = j + 1
         elif c == "`":
+            push("code", start, i)
             j = sql.find("`", i + 1)
             j = n - 1 if j < 0 else j
-            i = j + 1                                # identifiers stay part of the code
+            push("ident", i, j + 1)                  # `name`: a parameter may never go in here
+            i = start = j + 1
         elif c == "#" or (sql.startswith("--", i) and (i + 2 >= n or sql[i + 2].isspace())):
             push("code", start, i)
             j = sql.find("\n", i)
@@ -244,6 +246,11 @@ def bind(sql, specs, given):
             if PLACEHOLDER.search(inner):
                 raise ParamError("A {{ parameter }} inside a longer text isn't allowed (it would be pasted into "
                                  "the SQL). Use CONCAT('%', {{ name }}, '%') instead.")
+            parts.append(text.replace("%", "%%"))
+        elif kind == "ident":
+            if PLACEHOLDER.search(text):
+                raise ParamError("A {{ parameter }} can't be a table or column name (inside `backticks`): "
+                                 "parameters are values only.")
             parts.append(text.replace("%", "%%"))
         elif kind == "code":
             pos = 0

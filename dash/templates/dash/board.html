@@ -39,9 +39,12 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       {% if board.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft" title="Only you can see this dashboard">Draft · only you</span>{% endif %}
     </h2>
     {% if board.description %}<div class="desc">{{ board.description }}</div>{% endif %}
-    <div class="muted">by {{ board.owner|who }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}</div>
+    <div class="muted">by {{ board.owner|who }} · updated {{ board.updated|timesince }} ago{% if board.auto_refresh %} · auto-refresh {{ board.get_auto_refresh_display|lower }}{% endif %}
+      {% for t in board.tags.all %} <a class="tagchip" href="{% url 'dashboards' %}?tag={{ t.name|urlencode }}">{% icon "tag" %}{{ t.name }}</a>{% endfor %}</div>
+    {% if board.archived_at %}<div class="flash" id="archivedNote">{% icon "archive" %}Archived {{ board.archived_at|timesince }} ago. Only people who can edit it see it, under Dashboards > Archived.</div>{% endif %}
   </div>
   <div class="tools">
+    <button type="button" class="fav btn2{% if is_fav %} on{% endif %}" data-kind="dashboard" data-id="{{ board.pk }}" aria-pressed="{{ is_fav|yesno:'true,false' }}" title="Favorite">{% icon "star" %}<span>{% if is_fav %}Favorite{% else %}Favorite{% endif %}</span></button>
     {% if widgets %}<button type="button" class="btn2" id="refreshAll" title="Run every widget's query again">{% icon "refresh-cw" %} Refresh all</button>{% endif %}
     {% if can_edit %}
       {% if editing %}<a class="btn primary" href="{% url 'board' board.pk %}">{% icon "check" %} Done editing</a>
@@ -85,10 +88,13 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       <label>Name</label>{{ form.name }}
       <label>Description</label>{{ form.description }}
       <label>Auto-refresh</label>{{ form.auto_refresh }}
+      <label for="id_btags">Tags <span class="muted">(comma-separated)</span></label>
+      <input id="id_btags" name="tags" value="{{ tags_text }}" maxlength="400" autocomplete="off">
       <div class="wact"><button>Save settings</button></div>
     </form>
-    <form method="post" action="{% url 'board_delete' board.pk %}" class="wact" data-confirm="Delete this dashboard? Its queries are kept.">{% csrf_token %}
-      <button class="btn2 danger">Delete dashboard</button>
+    <form method="post" action="{% url 'archive_board' board.pk %}" class="wact" data-confirm="{% if board.archived_at %}Restore this dashboard?{% else %}Archive this dashboard? It disappears from the list; restore it any time from Dashboards > Archived.{% endif %}">{% csrf_token %}
+      {% if board.archived_at %}<input type="hidden" name="restore" value="1"><button class="btn2">{% icon "archive-restore" %} Restore dashboard</button>
+      {% else %}<button class="btn2 danger">{% icon "archive" %} Archive dashboard</button>{% endif %}
     </form>
   </div>
 </div>
@@ -106,6 +112,8 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
     </h3>
     {% if ok %}
       <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}"><span class="muted">Loading…</span></div>
+    {% elif w.query.archived_at %}
+      <div class="out empty">{% icon "archive" %}This query is archived, so the widget doesn't run.{% if editing %} Remove the widget, or restore the query.{% endif %}</div>
     {% else %}
       <div class="out empty">{% icon "hourglass" %}Heavy query ({{ w.query.health_label }}) — waiting for approval.<br>
         It shows results once an approver approves “{{ w.query.name }}”.{% if w.query.status == "pending" %} (Approval requested.){% endif %}</div>

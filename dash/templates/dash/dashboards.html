@@ -20,10 +20,12 @@
 </form>
 {% endif %}
 {% include "dash/_tabs.html" with placeholder="Search dashboards…" %}
+{% include "dash/_tags.html" %}
 <div class="boards">
 {% for b in page %}
   <a class="card" href="{% url 'board' b.pk %}">
-    <div class="name">{{ b.name }}</div>
+    <div class="name"><span class="favstar{% if b.pk in favs %} on{% endif %}" title="{% if b.pk in favs %}Favorite{% endif %}">{% if b.pk in favs %}{% icon "star" %}{% endif %}</span>{{ b.name }}</div>
+    {% if b.tags.all %}<div>{% for t in b.tags.all %}<span class="tagchip">{{ t.name }}</span> {% endfor %}</div>{% endif %}
     {% if b.description %}<div class="desc" title="{{ b.description }}">{{ b.description }}</div>{% endif %}
     <div class="muted">
       {% if b.published %}<span class="st st-approved">Published</span>{% else %}<span class="st st-draft">Draft</span>{% endif %}
@@ -33,7 +35,7 @@
     </div>
   </a>
 {% empty %}
-  <p class="muted">{% if search %}No dashboards match “{{ search }}”.{% elif can_create %}No dashboards yet. Name one above, or open a saved query and use <b>Add to dashboard</b>.{% else %}Nothing published yet.{% endif %}</p>
+  <p class="muted">{% if scope == "archived" %}Nothing archived.{% elif scope == "fav" %}No favorites yet: open a dashboard and press Favorite.{% elif search %}No dashboards match “{{ search }}”.{% elif can_create %}No dashboards yet. Name one above, or open a saved query and use <b>Add to dashboard</b>.{% else %}Nothing published yet.{% endif %}</p>
 {% endfor %}
 </div>
 {% include "dash/_pager.html" with prev_label="Previous" next_label="Next" %}

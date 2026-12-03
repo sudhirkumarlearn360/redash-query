@@ -75,10 +75,13 @@ class HistoryAndScopeTests(TestCase):
         self.assertEqual((theirs.name, theirs.owner), ("other-q", self.other))   # untouched
         self.assertEqual(Query.objects.get(name="hijack").owner, self.me)         # saved as my copy
 
-    def test_owner_can_delete(self):
+    def test_owner_can_archive_nothing_is_deleted(self):
         mine = Query.objects.get(name="mine-q")
-        self.client.post(f"/query/{mine.pk}/delete/", HTTP_HOST="localhost")
-        self.assertFalse(Query.objects.filter(pk=mine.pk).exists())
+        self.client.post(f"/query/{mine.pk}/delete/", HTTP_HOST="localhost")      # old URL: archives now
+        mine.refresh_from_db()
+        self.assertIsNotNone(mine.archived_at)
+        self.assertNotIn("<b>mine-q</b>", self.get("/queries/?scope=mine"))
+        self.assertIn("<b>mine-q</b>", self.get("/queries/?scope=archived"))
 
     def test_new_query_owned_by_creator(self):
         self.client.post("/query/new/", {"name": "n", "sql": "SELECT 1", "chart": "table"},
@@ -1007,8 +1010,8 @@ class DashboardTests(TestCase):
         dashboards.add_widget(self.board, self.light)
         self.post(self.owner, self.url("delete/"))
         from .models import Dashboard, Widget
-        self.assertFalse(Dashboard.objects.filter(pk=self.board.pk).exists())
-        self.assertEqual(Widget.objects.count(), 0)
+        self.assertIsNotNone(Dashboard.objects.get(pk=self.board.pk).archived_at)    # archived, kept
+        self.assertEqual(Widget.objects.count(), 1)
         self.assertTrue(Query.objects.filter(pk=self.light.pk).exists())
 
     def test_refresh_is_throttled(self):
@@ -2270,7 +2273,7 @@ class AuditLogTests(TestCase):
         self.client.post(f"/dashboards/{board.pk}/publish/", {"published": "1"})
         self.assertTrue(self.entries("dashboard.publish"))
         self.client.post(f"/dashboards/{board.pk}/delete/")
-        self.assertTrue(self.entries("dashboard.delete") and self.entries("widget.delete"))
+        self.assertTrue(self.entries("dashboard.archive"))                         # archived, not deleted
 
     def test_sign_in_links_google_and_is_logged(self):
         from . import sso
@@ -2555,12 +2558,12 @@ class DataSourceTests(TestCase):
         from .models import DataSource
         from . import datasources
         src = DataSource.objects.get(name="Replica")
-        self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {"name": "Replica", "host": "h2", "port": 3306,
+        self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {"name": "Replica", "host": "h", "port": 3306,
                                                                      "user": "ro", "password": "",
-                                                                     "default_database": "", "allowed_databases": "",
-                                                                     "active": "on"})
+                                                                     "default_database": "sales",
+                                                                     "allowed_databases": "", "active": "on"})
         src.refresh_from_db()
-        self.assertEqual((src.host, datasources.decrypt(src.password_encrypted)), ("h2", "pw-1"))
+        self.assertEqual((src.default_database, datasources.decrypt(src.password_encrypted)), ("sales", "pw-1"))
         self.assertNotIn("pw-1", json.dumps(list(AuditLog.objects.values_list("changes", flat=True))))
         self.assertEqual(self.client.get(f"/admin/dash/datasource/{self.default.pk}/delete/").status_code, 403)
 
@@ -2630,3 +2633,167 @@ class CancelAndParamViewTests(TestCase):
         q = Query.objects.get(name="p")
         self.assertEqual(q.params, [{"name": "city", "type": "dropdown", "label": "", "options": ["Delhi", "Pune"],
                                      "default": "Pune"}])
+
+
+
+class ParamSecurityTests(TestCase):
+    def test_no_parameter_inside_backtick_names(self):
+        from . import params
+        for sql in ("SELECT `{{ col }}` FROM t", "SELECT * FROM `t{{ x }}`"):
+            with self.assertRaises(params.ParamError, msg=sql):
+                params.bind(sql, [], {"col": "a` FROM secret -- ", "x": "1"})
+        sql, args, _ = params.bind("SELECT `my col` FROM t WHERE a = {{ a }}", [], {"a": "1"})
+        self.assertEqual((sql, args), ("SELECT `my col` FROM t WHERE a = %s", ["1"]))
+
+
+@override_settings(CACHES=LOCMEM)
+class DataSourcePasswordTests(TestCase):
+    def test_moving_a_source_needs_the_password_again(self):
+        from . import datasources
+        from .models import DataSource
+        src = DataSource.objects.create(name="R", host="good-host", user="ro", password_encrypted=datasources.encrypt("pw"))
+        self.client.force_login(_owner())
+        base = {"name": "R", "port": 3306, "user": "ro", "default_database": "", "allowed_databases": "", "active": "on"}
+        r = self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {**base, "host": "evil-host", "password": ""})
+        self.assertEqual(r.status_code, 200)                       # refused: form shown again
+        src.refresh_from_db()
+        self.assertEqual(src.host, "good-host")
+        r = self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {**base, "host": "new-host", "password": "pw2"})
+        self.assertEqual(r.status_code, 302)
+        src.refresh_from_db()
+        self.assertEqual((src.host, datasources.decrypt(src.password_encrypted)), ("new-host", "pw2"))
+        r = self.client.post(f"/admin/dash/datasource/{src.pk}/change/", {**base, "host": "new-host", "password": "",
+                                                                         "default_database": "sales"})
+        self.assertEqual(r.status_code, 302)                       # other edits keep the password
+
+
+# ================================================================ versions, fork, archive, favorites, tags, snippets, format, search
+@override_settings(CACHES=LOCMEM)
+class QueryFeatureTests(TestCase):
+    def setUp(self):
+        self.ana = _person("ana@careers360.com", role="Analysts")
+        self.bea = _person("bea@careers360.com", role="Analysts")
+        self.viewer = _person("vee@careers360.com", role="Viewers")
+        self.client.force_login(self.ana)
+
+    def save(self, pk=None, **data):
+        base = {"name": "Q", "sql": "SELECT 1", "chart": "table", "database": "", "tags": ""}
+        base.update(data)
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            r = self.client.post(f"/query/{pk}/" if pk else "/query/new/", base, HTTP_HOST="localhost")
+        self.assertEqual(r.status_code, 302, r.content.decode()[:300])
+        return Query.objects.get(pk=pk) if pk else Query.objects.order_by("-id").first()
+
+    def test_versions_and_restore(self):
+        from .models import QueryVersion
+        q = self.save(name="Signups", sql="SELECT 1")
+        self.save(q.pk, name="Signups", sql="SELECT 2")
+        self.save(q.pk, name="Signups", sql="SELECT 2")                      # no change -> no new version
+        self.save(q.pk, name="Signups daily", sql="SELECT 2")
+        self.assertEqual(list(q.versions.values_list("number", flat=True)), [3, 2, 1])
+        page = self.client.get(f"/query/{q.pk}/versions/?a=1&b=2").content.decode()
+        self.assertIn('class="del">SELECT 1', page)
+        self.assertIn('class="add">SELECT 2', page)
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            self.client.post(f"/query/{q.pk}/versions/1/restore/")
+        q.refresh_from_db()
+        self.assertEqual((q.sql, q.name), ("SELECT 1", "Signups"))
+        v4 = q.versions.first()
+        self.assertEqual((v4.number, v4.note), (4, "restored version 1"))
+        self.client.force_login(self.bea)                                      # not the owner
+        self.assertEqual(self.client.post(f"/query/{q.pk}/versions/2/restore/").status_code, 403)
+        with self.assertRaises(LogProtected):
+            QueryVersion.objects.all().delete()
+
+    def test_fork(self):
+        q = self.save(name="Original", sql="SELECT 7", tags="sales, KPI")
+        self.client.force_login(self.bea)
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            r = self.client.post(f"/query/{q.pk}/fork/")
+        copy = Query.objects.exclude(pk=q.pk).get()
+        self.assertEqual((copy.name, copy.owner, copy.status, copy.sql), ("Copy of Original", self.bea, Query.DRAFT, "SELECT 7"))
+        self.assertEqual(sorted(copy.tags.values_list("name", flat=True)), ["kpi", "sales"])
+        self.assertTrue(AuditLog.objects.filter(action="query.fork").exists())
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.post(f"/query/{q.pk}/fork/").status_code, 403)
+
+    def test_archive_and_restore(self):
+        from . import dashboards
+        q = self.save(name="Old one")
+        board = Dashboard.objects.create(name="B", owner=self.ana, published=True)
+        dashboards.add_widget(board, q)
+        self.client.force_login(self.bea)
+        self.assertEqual(self.client.post(f"/query/{q.pk}/archive/").status_code, 403)
+        self.client.force_login(self.ana)
+        self.client.post(f"/query/{q.pk}/archive/")
+        q.refresh_from_db()
+        self.assertIsNotNone(q.archived_at)
+        self.assertEqual(self.client.get(f"/api/query/{q.pk}/").status_code, 410)
+        self.assertContains(self.client.get(f"/dashboards/{board.pk}/"), "This query is archived")
+        self.assertNotContains(self.client.get("/queries/"), "<b>Old one</b>")
+        self.client.post(f"/query/{q.pk}/archive/", {"restore": "1"})
+        q.refresh_from_db()
+        self.assertIsNone(q.archived_at)
+        self.assertTrue(AuditLog.objects.filter(action="query.archive").exists()
+                        and AuditLog.objects.filter(action="query.restore").exists())
+        # archived dashboards: only people who can edit them can open them
+        self.client.post(f"/dashboards/{board.pk}/archive/")
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get(f"/dashboards/{board.pk}/").status_code, 404)
+
+    def test_favorites_and_tags(self):
+        q = self.save(name="Fav me", tags="Weekly ,sales")
+        other = self.save(name="Not fav")
+        r = self.client.post("/api/favorite/", {"kind": "query", "id": q.pk}, content_type="application/json")
+        self.assertEqual(r.json(), {"ok": True, "favorite": True})
+        page = self.client.get("/queries/?scope=fav").content.decode()
+        self.assertIn("<b>Fav me</b>", page)
+        self.assertNotIn("<b>Not fav</b>", page)
+        self.assertIn("<b>Fav me</b>", self.client.get("/queries/?tag=weekly").content.decode())
+        self.assertNotIn("<b>Not fav</b>", self.client.get("/queries/?tag=weekly").content.decode())
+        r = self.client.post("/api/favorite/", {"kind": "query", "id": q.pk}, content_type="application/json")
+        self.assertFalse(r.json()["favorite"])
+        draft = Dashboard.objects.create(name="Secret", owner=self.bea)          # not visible to ana
+        r = self.client.post("/api/favorite/", {"kind": "dashboard", "id": draft.pk}, content_type="application/json")
+        self.assertEqual(r.status_code, 404)
+
+    def test_snippets(self):
+        r = self.client.post("/snippets/", {"trigger": "last_week", "description": "7 days",
+                                            "sql": "created_at >= CURDATE() - INTERVAL 7 DAY"})
+        self.assertEqual(r.status_code, 302)
+        from .models import Snippet
+        s = Snippet.objects.get()
+        self.assertEqual(self.client.get("/api/snippets/").json()[0]["trigger"], "last_week")
+        self.client.force_login(self.bea)
+        self.assertEqual(self.client.get(f"/snippets/{s.pk}/").status_code, 403)
+        self.assertEqual(self.client.post(f"/snippets/{s.pk}/", {"delete": "1"}).status_code, 403)
+        self.client.force_login(self.viewer)
+        self.assertEqual(self.client.get("/api/snippets/").status_code, 403)
+
+    def test_format_keeps_parameters_and_comments(self):
+        r = self.client.post("/api/format/", {"sql": "select a,b from t -- note\nwhere c = {{ city }} and d>1"},
+                             content_type="application/json")
+        out = r.json()["sql"]
+        self.assertIn("SELECT", out)
+        self.assertIn("{{ city }}", out)
+        self.assertIn("-- note", out)
+        self.assertIn("WHERE", out)
+
+    def test_search_respects_permissions_and_archive(self):
+        from . import runner
+        self.save(name="Revenue by city")
+        gone = self.save(name="Revenue old")
+        from django.utils import timezone
+        gone.archived_at = timezone.now()
+        gone.save(update_fields=["archived_at"])
+        Dashboard.objects.create(name="Revenue board", owner=self.bea)              # bea's draft
+        Dashboard.objects.create(name="Revenue public", owner=self.bea, published=True)
+        with patch.object(runner, "schema", return_value={"revenue_daily": ["d"], "users": ["id"]}):
+            r = self.client.get("/api/search/?q=revenue&db=sales").json()
+        self.assertEqual([q["name"] for q in r["queries"]], ["Revenue by city"])
+        self.assertEqual([d["name"] for d in r["dashboards"]], ["Revenue public"])
+        self.assertEqual([t["name"] for t in r["tables"]], ["revenue_daily"])
+        self.client.force_login(self.viewer)
+        r = self.client.get("/api/search/?q=revenue&db=sales").json()
+        self.assertEqual(r["tables"], [])
+        self.assertEqual(r["snippets"], [])

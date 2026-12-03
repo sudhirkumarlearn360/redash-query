@@ -1,0 +1,42 @@
+{% extends "dash/base.html" %}
+{% block title %}Snippets{% endblock %}
+{% block head %}
+<style>
+.sgrid{display:grid;grid-template-columns:1fr 380px;gap:16px;align-items:start}
+@media(max-width:900px){.sgrid{grid-template-columns:1fr}}
+.sgrid textarea{font-family:ui-monospace,Menlo,monospace;font-size:13px}
+.snip pre{margin:4px 0 0;white-space:pre-wrap;font-size:12.5px;background:var(--bg);padding:6px 8px;border-radius:6px;max-height:8em;overflow:auto}
+</style>
+{% endblock %}
+{% block content %}
+<h2 style="margin:0 0 6px">{% icon "scissors" %}Snippets</h2>
+<p class="muted" style="margin:0 0 12px">Reusable pieces of SQL. In the editor, type a snippet's name and press <kbd>Tab</kbd>, or pick it from <b>Snippets</b>.</p>
+<div class="sgrid">
+  <div class="card">
+    <table class="list">
+      <thead><tr><th>Name</th><th>What it is</th><th>By</th><th></th></tr></thead>
+      <tbody>
+      {% for s in items %}
+        <tr class="snip"><td class="nw"><b>{{ s.trigger }}</b></td><td>{{ s.description }}<pre>{{ s.sql }}</pre></td>
+          <td class="nw">{{ s.author|who }}</td><td class="nw">{% if s.editable %}<a href="{% url 'snippet_edit' s.pk %}">{% icon "pencil" %}Edit</a>{% endif %}</td></tr>
+      {% empty %}<tr><td colspan="4" class="muted">No snippets yet. Add one on the right.</td></tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="card">
+    <h3><span>{% if snippet %}Edit “{{ snippet.trigger }}”{% else %}New snippet{% endif %}</span></h3>
+    <form method="post">{% csrf_token %}
+      {{ form.non_field_errors }}
+      <label for="id_trigger">Name you type</label>{{ form.trigger.errors }}{{ form.trigger }}
+      <label for="id_description">Description</label>{{ form.description.errors }}{{ form.description }}
+      <label for="id_sql">SQL</label>{{ form.sql.errors }}{{ form.sql }}
+      <p></p><button>{% icon "save" %} Save snippet</button> {% if snippet %}<a href="{% url 'snippets' %}">Cancel</a>{% endif %}
+    </form>
+    {% if snippet %}
+    <form method="post" data-confirm="Delete the snippet “{{ snippet.trigger }}”? Queries that used it keep their SQL." style="margin-top:10px">{% csrf_token %}
+      <input type="hidden" name="delete" value="1"><button class="ghost">{% icon "trash-2" %} Delete snippet</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

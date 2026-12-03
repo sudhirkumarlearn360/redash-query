@@ -3,13 +3,15 @@
 {% block content %}
 <h2 style="margin:0 0 12px">Saved queries</h2>
 {% include "dash/_tabs.html" with placeholder="Search name or SQL…" show_status=True status_opts=status_opts %}
+{% include "dash/_tags.html" %}
 <div class="card">
   <table class="list">
-    <thead><tr><th>Name</th><th>Approval</th><th>Owner</th><th>Database</th><th>Chart</th><th>Dashboards</th><th>Updated</th><th></th></tr></thead>
+    <thead><tr><th class="favcol"><span class="sr-only">Favorite</span></th><th>Name</th><th>Approval</th><th>Owner</th><th>Database</th><th>Chart</th><th>Dashboards</th><th>Updated</th><th></th></tr></thead>
     <tbody>
     {% for q in page %}
       <tr>
-        <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a><div class="sql" title="Click to expand">{{ q.sql }}</div></td>
+        <td class="favcol"><button type="button" class="fav iconbtn{% if q.pk in favs %} on{% endif %}" data-kind="query" data-id="{{ q.pk }}" aria-pressed="{% if q.pk in favs %}true{% else %}false{% endif %}" aria-label="Favorite {{ q.name }}" title="Favorite">{% icon "star" %}</button></td>
+        <td><a href="{% url 'edit' q.pk %}"><b>{{ q.name }}</b></a>{% for t in q.tags.all %} <a class="tagchip" href="?tag={{ t.name|urlencode }}">{{ t.name }}</a>{% endfor %}<div class="sql" title="Click to expand">{{ q.sql }}</div></td>
         <td class="nw">{% with st=q.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ q.health_label }}{% if st.0 == 'approved' and q.approved_by %} · approved by {{ q.approved_by|who }}{% endif %}">{{ st.1 }}</span>{% endwith %}</td>
         <td class="nw">{% if q.owner == request.user %}<b>me</b>{% else %}{{ q.owner|who }}{% endif %}</td>
         <td class="nw">{{ q.database|default:"—" }}</td>
@@ -19,7 +21,7 @@
         <td class="nw"><a href="{% url 'edit' q.pk %}">Open</a></td>
       </tr>
     {% empty %}
-      <tr><td colspan="8" class="muted">No queries here.</td></tr>
+      <tr><td colspan="9" class="muted">{% if scope == "archived" %}Nothing archived.{% elif scope == "fav" %}No favorites yet: star a query to find it here.{% else %}No queries here.{% endif %}</td></tr>
     {% endfor %}
     </tbody>
   </table>

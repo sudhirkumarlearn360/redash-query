@@ -13,7 +13,8 @@
 <body>
 <nav><b>Simple Dash</b>{% if request.user.is_authenticated %}<a href="{% url 'dashboards' %}">Dashboards</a><a href="{% url 'queries' %}">Queries</a>{% if perms.dash.run_adhoc %}<a href="{% url 'history' %}">History</a>{% endif %}
   {% if perms.dash.approve_query %}<a href="{% url 'approvals' %}">Approvals{% if pending_approvals %} <span class="badge">{{ pending_approvals }}</span>{% endif %}</a>{% endif %}
-  {% if perms.dash.run_adhoc %}<a href="{% url 'new' %}">+ New query</a>{% endif %}
+  {% if perms.dash.run_adhoc %}<a href="{% url 'snippets' %}">Snippets</a><a href="{% url 'new' %}">+ New query</a>{% endif %}
+  <button type="button" id="searchBtn" class="navsearch" title="Search everything (Ctrl+K / ⌘K)">{% icon "search" %}<span>Search</span><kbd>⌘K</kbd></button>
   {% if request.user.is_staff %}<a href="/admin/">Admin</a>{% endif %}{% endif %}
   <button type="button" id="themeBtn" title="Theme: Auto / Light / Dark"></button>
   {% if request.user.is_authenticated %}<span class="muted" id="whoami" title="{{ request.user.email }}">{{ request.user|who }}</span>

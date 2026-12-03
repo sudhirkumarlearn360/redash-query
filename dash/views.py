@@ -15,16 +15,16 @@ from django.db import transaction
 from django.db.models import Count, Q
 from django.urls import reverse
 from django.contrib import messages
-from django.http import FileResponse, HttpResponseForbidden, JsonResponse
+from django.http import FileResponse, Http404, HttpResponseForbidden, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_POST
 
-from . import ai, analyzer, approvals, dashboards, datasources, export, params, runner
+from . import ai, analyzer, approvals, dashboards, datasources, export, params, runner, versions
 from .models import LEVELS, UNESTIMATED, Dashboard, DownloadLog, Query, QueryAnalysis, QueryReview, QueryRun, Widget, \
     fingerprint, is_heavy
-from .models import location, split_location
+from .models import Tag, location, split_location
 
-SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others")]
+SCOPES = [("all", "All"), ("mine", "My"), ("others", "Others"), ("fav", "Favorites"), ("archived", "Archived")]
 HEAVY_LEVELS = [lv for lv in LEVELS + [UNESTIMATED] if is_heavy(lv)]
 APPROVAL_FILTERS = [("", "Any"), ("needs", "Needs approval"), ("pending", "Pending"), ("approved", "Approved"),
                     ("rejected", "Rejected"), ("free", "No approval needed")]
@@ -134,12 +134,19 @@ def _result(fn, *args):
 
 
 def _scope(request, qs, user_field):
-    """Filter a queryset by ?scope=all|mine|others relative to the current user."""
+    """Filter a queryset by ?scope=all|mine|others|fav|archived and ?tag= (archived items only in 'archived')."""
     scope = request.GET.get("scope", "all")
+    if hasattr(qs.model, "archived_at"):
+        qs = qs.filter(archived_at__isnull=scope != "archived")
     if scope == "mine":
         qs = qs.filter(**{user_field: request.user})
     elif scope == "others":
         qs = qs.exclude(**{user_field: request.user})
+    elif scope == "fav" and hasattr(qs.model, "favorited_by"):
+        qs = qs.filter(favorited_by=request.user)
+    tag = request.GET.get("tag", "").strip().lower()
+    if tag and hasattr(qs.model, "tags"):
+        qs = qs.filter(tags__name=tag)
     return scope, qs
 
 
@@ -194,10 +201,12 @@ def dashboard_list(request):
     search = request.GET.get("q", "").strip()
     if search:
         qs = qs.filter(Q(name__icontains=search) | Q(description__icontains=search))
-    page = Paginator(qs.annotate(n_widgets=Count("widgets")).order_by("-published", "name"), 48) \
-        .get_page(request.GET.get("page"))
+    page = Paginator(qs.annotate(n_widgets=Count("widgets", distinct=True)).prefetch_related("tags")
+                     .order_by("-published", "name").distinct(), 48).get_page(request.GET.get("page"))
     return render(request, "dash/dashboards.html", {
-        "page": page, "scope": scope, "scopes": SCOPES, "search": search,
+        "page": page, "scope": scope, "scopes": SCOPES, "search": search, "tag": request.GET.get("tag", ""),
+        "favs": set(request.user.favorite_dashboards.values_list("pk", flat=True)),
+        "all_tags": Tag.objects.filter(dashboards__archived_at__isnull=True).distinct()[:40],
         "can_create": dashboards.can_create(request.user)})
 
 
@@ -215,7 +224,10 @@ def dashboard_new(request):
 def _board(request, pk, edit=False):
     """The dashboard if this user may see it (and edit it, when edit=True); else None."""
     board = get_object_or_404(dashboards.visible(request.user), pk=pk)
-    if edit and not dashboards.can_edit(request.user, board):
+    can_edit = dashboards.can_edit(request.user, board)
+    if board.archived_at and not can_edit:
+        raise Http404("This dashboard is archived.")
+    if edit and not can_edit:
         return None
     return board
 
@@ -232,6 +244,8 @@ def board(request, pk):
         "form": DashboardForm(instance=board) if editing else None,
         "addable": dashboards.addable_queries(request.user) if editing else [],
         "widths": Widget.WIDTHS,
+        "is_fav": board.favorited_by.filter(pk=request.user.pk).exists(),
+        "tags_text": ", ".join(board.tags.values_list("name", flat=True)),
     })
 
 
@@ -248,6 +262,7 @@ def board_update(request, pk):
     form = DashboardForm(request.POST, instance=board)
     if form.is_valid():
         form.save()
+        board.tags.set(Tag.for_text(request.POST.get("tags", "")))
         messages.success(request, "Dashboard settings saved.")
     else:
         messages.error(request, "Couldn't save: " + "; ".join(e for errs in form.errors.values() for e in errs))
@@ -277,10 +292,8 @@ def board_delete(request, pk):
     board = _board(request, pk, edit=True)
     if board is None:
         return HttpResponseForbidden("Only the owner can delete this dashboard.")
-    name = board.name
-    board.delete()
-    messages.success(request, f"Deleted dashboard “{name}”. Its queries were not deleted.")
-    return redirect("dashboards")
+    from . import feature_views as fv
+    return fv.archive_board(request, pk)               # nothing is deleted: archive instead
 
 
 @login_required
@@ -395,11 +408,13 @@ def query_list(request):
     search = request.GET.get("q", "").strip()
     if search:
         qs = qs.filter(Q(name__icontains=search) | Q(sql__icontains=search))
-    page = Paginator(qs.annotate(n_boards=Count("widgets__dashboard", distinct=True)).order_by("-updated"), 50) \
-        .get_page(request.GET.get("page"))
+    page = Paginator(qs.annotate(n_boards=Count("widgets__dashboard", distinct=True)).prefetch_related("tags")
+                     .order_by("-updated").distinct(), 50).get_page(request.GET.get("page"))
     return render(request, "dash/queries.html", {
         "page": page, "scope": scope, "scopes": SCOPES, "search": search, "status": status,
-        "status_opts": APPROVAL_FILTERS,
+        "status_opts": APPROVAL_FILTERS, "tag": request.GET.get("tag", ""),
+        "favs": set(request.user.favorite_queries.values_list("pk", flat=True)),
+        "all_tags": Tag.objects.filter(queries__archived_at__isnull=True).distinct()[:40],
     })
 
 
@@ -456,7 +471,7 @@ def edit(request, pk=None):
         return HttpResponseForbidden("You need Analyst rights to write queries.")
     if request.method == "POST" and not analyst:
         return HttpResponseForbidden("You need Analyst rights to save queries.")
-    editable = obj is None or can_change(request.user, obj)
+    editable = obj is None or (can_change(request.user, obj) and not obj.archived_at)
     old_fp = obj.fingerprint if obj else ""
     src_key, db = split_location(request.GET.get("db", ""))       # "Open in editor" from History
     initial = {} if obj else {"sql": request.GET.get("sql", ""), "database": db,
@@ -475,6 +490,8 @@ def edit(request, pk=None):
                     setattr(q, field, form.cleaned_data[field])
                 q.save(update_fields=QueryForm.Meta.fields + ["updated"])
                 approvals.on_saved(q, old_fp, request.user)
+                versions.record(q, request.user)
+                q.tags.set(Tag.for_text(request.POST.get("tags", "")))
         else:
             q = form.save(commit=False)
             q.pk = None
@@ -482,6 +499,8 @@ def edit(request, pk=None):
             q.status, q.approved_hash, q.approved_by, q.approved_at = Query.DRAFT, "", None, None
             q.save()
             approvals.on_created(q, request.user)
+            versions.record(q, request.user, note="" if obj is None else f"copy of #{obj.pk} ({obj.name})"[:200])
+            q.tags.set(Tag.for_text(request.POST.get("tags", "")))
         bound = params.bind_defaults(q)
         health = analyzer.analyze(q.sql, q.location or None, bound=bound)
         if bound is not None or not q.params:
@@ -505,6 +524,11 @@ def edit(request, pk=None):
         "can_add": bool(obj and analyst and approvals.can_run_saved(request.user, obj)),
         "widths": Widget.WIDTHS,
         "sources": datasources.options(),
+        "tags_text": ", ".join(obj.tags.values_list("name", flat=True)) if obj else "",
+        "can_archive": bool(obj and analyst and can_change(request.user, obj)),
+        "is_fav": bool(obj and obj.favorited_by.filter(pk=request.user.pk).exists()),
+        "version": versions.latest(obj) if obj else None,
+        "snippets_on": analyst,
         "param_types": params.TYPES, "range_tokens": params.RANGE_TOKENS, "date_tokens": params.DATE_TOKENS,
     })
 
@@ -573,10 +597,8 @@ def delete(request, pk):
     q = get_object_or_404(Query, pk=pk)
     if not can_change(request.user, q):
         return HttpResponseForbidden("Only the owner or an admin can delete this query.")
-    name = q.name
-    q.delete()
-    messages.success(request, f"Deleted “{name}”.")
-    return redirect("queries")
+    from . import feature_views as fv
+    return fv.archive_query(request, pk)               # nothing is deleted: archive instead
 
 
 @login_required
@@ -653,6 +675,9 @@ def run_saved(request, pk):
     """Dashboard cards / read-only page: cached per query version and parameter values, so page loads
     don't hit MySQL every time. Parameter values: ?p={"name": value, ...} (else the defaults)."""
     q = get_object_or_404(Query, pk=pk)
+    if q.archived_at:
+        return JsonResponse({"error": "This query is archived. Restore it to run it again.", "code": "archived"},
+                            status=410)
     bound, problem = _bind(q.sql, q.params, _saved_values(request))
     if problem:
         return problem
@@ -860,6 +885,9 @@ def download_saved(request, pk):
     q = get_object_or_404(Query, pk=pk)
     if not request.user.has_perm("dash.download_data"):
         return JsonResponse({"error": "You don't have permission to download data."}, status=403)
+    if q.archived_at:
+        return JsonResponse({"error": "This query is archived. Restore it to download it.", "code": "archived"},
+                            status=410)
     body = _json_body(request) or {}
     bound, problem = _bind(q.sql, q.params, body.get("params") if isinstance(body.get("params"), dict) else {})
     if problem:

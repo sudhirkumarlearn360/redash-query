@@ -256,3 +256,81 @@ document.querySelectorAll(".sql:not(.open)").forEach(el => {
   el.addEventListener("click", toggle);
   el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
 });
+
+// ---- favorites: <button class="fav" data-kind="query|dashboard" data-id="…">
+document.addEventListener("click", async e => {
+  const b = e.target.closest("button.fav[data-kind]");
+  if (!b) return;
+  e.preventDefault();
+  b.disabled = true;
+  try {
+    const r = await fetch("/api/favorite/", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+                                             body: JSON.stringify({kind: b.dataset.kind, id: +b.dataset.id})});
+    const d = await r.json();
+    if (!r.ok) return toast(d.error || "Couldn't save the favorite.", true);
+    b.classList.toggle("on", d.favorite);
+    b.setAttribute("aria-pressed", String(d.favorite));
+    const label = b.querySelector("span");
+    if (label) label.textContent = d.favorite ? "Favorite" : (b.dataset.kind === "query" ? "Add to favorites" : "Favorite");
+  } catch (err) { toast("Couldn't reach the server.", true); }
+  finally { b.disabled = false; }
+});
+
+// ---- search everywhere: Ctrl/Cmd+K (or the Search button)
+(() => {
+  const btn = document.getElementById("searchBtn");
+  if (!btn) return;
+  const isMac = /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const kbd = btn.querySelector("kbd"); if (kbd) kbd.textContent = isMac ? "⌘K" : "Ctrl K";
+  let box, input, list, items = [], sel = 0, timer, lastQ = "";
+  function where() {
+    let db = "", source = "";
+    const d = document.getElementById("db"), s = document.getElementById("source");
+    if (d && d.value) db = d.value; else { try { db = localStorage.getItem("sd-db") || ""; } catch (e) {} }
+    if (s) source = s.value; else { try { source = localStorage.getItem("sd-source") || ""; } catch (e) {} }
+    return {db, source};
+  }
+  function build() {
+    box = document.createElement("div");
+    box.id = "palette"; box.setAttribute("role", "dialog"); box.setAttribute("aria-label", "Search");
+    box.innerHTML = `<div class="pal">${icon("search")}<input id="palInput" type="search" placeholder="Search queries, dashboards, snippets, tables…" autocomplete="off" aria-label="Search">
+      <div id="palList" role="listbox"></div><div class="palhint muted">↑↓ to move · Enter to open · Esc to close</div></div>`;
+    document.body.appendChild(box);
+    input = box.querySelector("#palInput"); list = box.querySelector("#palList");
+    box.addEventListener("click", e => { if (e.target === box) close(); const a = e.target.closest("[data-href]"); if (a) go(a.dataset.href); });
+    input.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(search, 150); });
+    input.addEventListener("keydown", e => {
+      if (e.key === "Escape") return close();
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = Math.max(0, Math.min(items.length - 1, sel + (e.key === "ArrowDown" ? 1 : -1))); draw(); }
+      if (e.key === "Enter" && items[sel]) { e.preventDefault(); go(items[sel].href); }
+    });
+  }
+  function go(href) { close(); location.href = href; }
+  function open() { if (!box) build(); box.hidden = false; input.value = lastQ; input.focus(); input.select(); if (lastQ) search(); else draw(); }
+  function close() { if (box) box.hidden = true; }
+  async function search() {
+    const q = input.value.trim(); lastQ = q;
+    if (q.length < 2) { items = []; return draw(); }
+    const {db, source} = where();
+    const r = await fetch(`/api/search/?${new URLSearchParams({q, db, source})}`).then(x => x.json()).catch(() => null);
+    if (!r || input.value.trim() !== q) return;
+    items = [
+      ...r.dashboards.map(d => ({kind: "Dashboard", ic: "layout-dashboard", text: d.name, href: d.url})),
+      ...r.queries.map(d => ({kind: "Query", ic: "file-code", text: d.name, sub: d.owner, href: d.url})),
+      ...r.snippets.map(d => ({kind: "Snippet", ic: "scissors", text: d.trigger, sub: d.description, href: d.url})),
+      ...r.tables.map(d => ({kind: "Table", ic: "table", text: d.name, sub: d.db,
+        href: `/query/new/?${new URLSearchParams({sql: "SELECT *\nFROM `" + d.name + "`\nLIMIT 50", db: d.source ? d.source + "::" + d.db : d.db})}`})),
+    ];
+    sel = 0; draw();
+  }
+  function draw() {
+    if (!items.length) { list.innerHTML = `<div class="muted palempty">${input.value.trim().length < 2 ? "Type at least 2 letters." : "Nothing found."}</div>`; return; }
+    list.innerHTML = items.map((it, i) => `<div class="palitem${i === sel ? " on" : ""}" role="option" aria-selected="${i === sel}" data-href="${esc(it.href)}">
+      ${icon(it.ic)}<span class="t">${esc(it.text)}</span>${it.sub ? `<span class="muted">${esc(it.sub)}</span>` : ""}<span class="k muted">${it.kind}</span></div>`).join("");
+    const on = list.querySelector(".on"); if (on) on.scrollIntoView({block: "nearest"});
+  }
+  btn.addEventListener("click", open);
+  document.addEventListener("keydown", e => {
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === "k") { e.preventDefault(); box && !box.hidden ? close() : open(); }
+  });
+})();

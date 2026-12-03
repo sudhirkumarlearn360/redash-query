@@ -90,6 +90,10 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 .params .pset{display:grid;gap:4px;margin-top:4px;padding:6px;border:1px dashed var(--border);border-radius:6px;min-width:220px}
 .params .ptitle{font-size:12px;color:var(--muted);flex-basis:100%;margin-bottom:-4px}
 #stop{background:var(--bad);color:var(--card)}
+.qtools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px}
+.secondary-like{background:transparent;color:var(--accent);border:1px solid var(--border);padding:8px 14px;border-radius:6px;font-size:14px}
+#snipMenu{vertical-align:middle}#snipMenu .dl-menu{min-width:240px;max-height:300px;overflow:auto;left:0;right:auto}
+#snipMenu .dl-menu button small{display:block;color:var(--muted)}
 .addboard{display:flex;gap:8px;flex-wrap:wrap}.addboard select,.addboard input{flex:1;min-width:160px;width:auto}
 </style>
 {% endblock %}
@@ -112,13 +116,27 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
   </aside>
 
   <div>
+    {% if obj %}
+    <div class="qtools">
+      <button type="button" class="fav{% if is_fav %} on{% endif %}" data-kind="query" data-id="{{ obj.pk }}" aria-pressed="{{ is_fav|yesno:'true,false' }}" title="Favorite">{% icon "star" %}<span>{% if is_fav %}Favorite{% else %}Add to favorites{% endif %}</span></button>
+      {% if version %}<a class="btn" href="{% url 'query_versions' obj.pk %}" title="Every saved version, with differences and restore">{% icon "history" %} Version {{ version.number }}</a>{% endif %}
+      {% if analyst %}<form method="post" action="{% url 'fork' obj.pk %}" style="margin:0">{% csrf_token %}<button class="btn2" title="Copy this query into a new one of your own">{% icon "git-fork" %} Fork</button></form>{% endif %}
+      {% if obj.archived_at %}
+        {% if can_archive %}<form method="post" action="{% url 'archive_query' obj.pk %}" style="margin:0">{% csrf_token %}<input type="hidden" name="restore" value="1"><button class="btn2">{% icon "archive-restore" %} Restore</button></form>{% endif %}
+      {% endif %}
+      {% for t in obj.tags.all %}<a class="tagchip" href="{% url 'queries' %}?tag={{ t.name|urlencode }}">{% icon "tag" %}{{ t.name }}</a>{% endfor %}
+    </div>
+    {% if obj.archived_at %}<div class="flash" id="archivedNote">{% icon "archive" %}Archived {{ obj.archived_at|timesince }} ago{% if obj.archived_by %} by {{ obj.archived_by|who }}{% endif %}. It doesn't run (dashboards show it as archived) until it is restored.</div>{% endif %}
+    {% endif %}
     <form method="post" class="card" id="qform">
       {% csrf_token %}
       <h3><span>{% if obj %}{% if readonly %}{{ obj.name }}{% else %}Edit: {{ obj.name }}{% endif %}{% else %}New query{% endif %}</span>
         {% if obj %}{% with st=obj.approval_state %}<span class="st st-{{ st.0 }}" title="Health: {{ obj.health_label }}. Only heavy queries (Slow / Will choke) need approval.">{{ st.1 }}{% if st.0 == "approved" and obj.approved_by %} by {{ obj.approved_by|who }}{% endif %}</span>{% endwith %}{% endif %}</h3>
       {% if obj.review_note %}<div class="flash {% if obj.status == 'rejected' %}error{% endif %}">Reviewer note: {{ obj.review_note }}</div>{% endif %}
       {{ form.non_field_errors }}{{ form.database }}{{ form.data_source }}{{ form.params }}
-      <label>Name</label>{{ form.name.errors }}{{ form.name }}
+      <label for="id_name">Name</label>{{ form.name.errors }}{{ form.name }}
+      {% if not readonly %}<label for="id_tags">Tags <span class="muted">(comma-separated, e.g. sales, weekly)</span></label>
+      <input id="id_tags" name="tags" value="{{ tags_text }}" maxlength="400" autocomplete="off">{% endif %}
       <p></p>
       <label>SQL</label>{{ form.sql.errors }}{{ form.sql }}
       <div class="hint" id="keys"></div>
@@ -138,6 +156,8 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <input type="checkbox" id="limitRows"> Limit {{ sd_limits.limitRows }} <span class="muted" id="ownLimit" hidden>(query has its own LIMIT)</span></label>{% endif %}
       {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">{% icon "stethoscope" %} Check health</button>{% endif %}
       {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">{% icon "sparkles" %} Analyze with AI</button>{% endif %}
+      {% if not readonly %}<button type="button" id="formatBtn" class="secondary" title="Format SQL (Shift+Alt+F)">{% icon "wand-sparkles" %} Format</button>
+      <details class="dl" id="snipMenu"><summary class="withic secondary-like" title="Insert a saved snippet (or type its name and press Tab)">{% icon "scissors" %} Snippets</summary><div class="dl-menu" id="snipList"><span class="muted" style="padding:6px 10px">Loading…</span></div></details>{% endif %}
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
       {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
@@ -184,8 +204,8 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
     </div>
     {% endif %}
     {% if obj and editable %}
-    <form method="post" action="{% url 'delete' obj.pk %}" data-confirm="Delete this query?{% with n=obj.widgets.count %}{% if n %} It is also removed from {{ n }} dashboard widget{{ n|pluralize }}.{% endif %}{% endwith %}" style="margin-top:8px">
-      {% csrf_token %}<button class="ghost">Delete</button>
+    <form method="post" action="{% url 'archive_query' obj.pk %}" data-confirm="Archive this query? It stops running{% with n=obj.widgets.count %}{% if n %} and its {{ n }} dashboard widget{{ n|pluralize }} show “archived”{% endif %}{% endwith %}. You can restore it any time from Queries > Archived." style="margin-top:8px">
+      {% csrf_token %}<button class="ghost">{% icon "archive" %} Archive</button>
     </form>
     {% endif %}
     <div class="card" style="margin-top:16px"><h3><span>Result</span><span class="muted"><span id="meta"></span> <span id="dlWrap"></span></span></h3><div class="out" id="out"><span class="muted">Press Run to preview.</span></div></div>
@@ -557,6 +577,36 @@ $("stop").onclick = () => {
 };
 document.addEventListener("keydown", e => { if (e.key === "Escape" && running) $("stop").click(); });
 const newRunId = () => (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+
+// ---------------------------------------------------------------- Format SQL and snippets
+async function formatSql() {
+  const t = runTarget(), whole = !cm.somethingSelected();
+  const text = cm.somethingSelected() ? cm.getSelection() : cm.getValue();
+  if (!text.trim()) return;
+  const r = await fetch("{% url 'format_sql' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
+                                                    body: JSON.stringify({sql: text})});
+  const d = await r.json().catch(() => ({error: "Couldn't format."}));
+  if (d.error) return toast(d.error, true);
+  cm.operation(() => whole ? cm.setValue(d.sql) : cm.replaceSelection(d.sql));   // one undo step
+}
+if ($("formatBtn")) $("formatBtn").onclick = formatSql;
+let SNIPPETS = [];
+function insertSnippet(s) { cm.replaceSelection(s.sql); cm.focus(); }
+function expandSnippet() {                                   // Tab after a snippet name inserts it
+  const cur = cm.getCursor(), line = cm.getLine(cur.line).slice(0, cur.ch), m = /([A-Za-z0-9_-]+)$/.exec(line);
+  const s = m && SNIPPETS.find(x => x.trigger === m[1]);
+  if (!s) return CodeMirror.Pass;
+  cm.replaceRange(s.sql, {line: cur.line, ch: cur.ch - m[1].length}, cur);
+}
+cm.addKeyMap({"Tab": () => expandSnippet(), "Shift-Alt-F": () => { formatSql(); }});
+if ($("snipList")) fetch("{% url 'snippets_api' %}").then(r => r.json()).then(list => {
+  SNIPPETS = Array.isArray(list) ? list : [];
+  $("snipList").innerHTML = (SNIPPETS.length ? SNIPPETS.map((s, i) =>
+    `<button type="button" data-i="${i}"><b>${esc(s.trigger)}</b><small>${esc(s.description || s.sql.slice(0, 60))}</small></button>`).join("")
+    : '<span class="muted" style="padding:6px 10px">No snippets yet.</span>') +
+    '<a href="{% url "snippets" %}" style="padding:6px 10px">Manage snippets…</a>';
+  $("snipList").onclick = e => { const b = e.target.closest("button[data-i]"); if (b) { insertSnippet(SNIPPETS[+b.dataset.i]); $("snipMenu").open = false; } };
+}).catch(() => {});
 
 let lastRun = null;
 function run(opts) {

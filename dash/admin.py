@@ -66,6 +66,11 @@ class DataSourceForm(forms.ModelForm):
             for field in ("host", "user"):
                 if not data.get(field):
                     self.add_error(field, "Required.")
+            # Never send the stored password to a different server or login: pointing a source at a
+            # new host would otherwise hand that host the saved password.
+            moved = {"host", "port", "user"} & set(self.changed_data)
+            if self.instance.pk and moved and self.instance.password_encrypted and not data.get("password"):
+                self.add_error("password", "Re-enter the password when you change the host, port or user.")
         return data
 
 

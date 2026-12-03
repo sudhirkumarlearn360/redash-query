@@ -1,7 +1,7 @@
 from django.contrib import admin
 from django.urls import path, re_path
 
-from dash import sso_views, views
+from dash import feature_views, sso_views, views
 
 urlpatterns = [
     # Sign-in is Google only: the admin's own password pages are replaced or removed.
@@ -36,6 +36,17 @@ urlpatterns = [
     path("query/<int:pk>/request-approval/", views.request_approval, name="request_approval"),
     path("query/<int:pk>/decide/", views.decide, name="decide"),
     path("approvals/", views.approvals_page, name="approvals"),
+    path("query/<int:pk>/fork/", feature_views.fork, name="fork"),
+    path("query/<int:pk>/archive/", feature_views.archive_query, name="archive_query"),
+    path("query/<int:pk>/versions/", feature_views.versions_page, name="query_versions"),
+    path("query/<int:pk>/versions/<int:number>/restore/", feature_views.restore_version, name="restore_version"),
+    path("dashboards/<int:pk>/archive/", feature_views.archive_board, name="archive_board"),
+    path("snippets/", feature_views.snippets_page, name="snippets"),
+    path("snippets/<int:pk>/", feature_views.snippets_page, name="snippet_edit"),
+    path("api/snippets/", feature_views.snippets_api, name="snippets_api"),
+    path("api/favorite/", feature_views.favorite, name="favorite"),
+    path("api/format/", feature_views.format_sql, name="format_sql"),
+    path("api/search/", feature_views.search, name="search"),
     path("api/run/", views.run_adhoc, name="run_adhoc"),
     path("api/run/cancel/", views.cancel_run, name="cancel_run"),
     path("api/analyze/", views.analyze, name="analyze"),

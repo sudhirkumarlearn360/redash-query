@@ -1,0 +1,3 @@
+{% if all_tags %}<div class="tagbar">{% icon "tag" %}
+  {% for t in all_tags %}<a class="tagchip{% if tag == t.name %} on{% endif %}" href="?scope={{ scope }}{% if tag != t.name %}&tag={{ t.name|urlencode }}{% endif %}">{{ t.name }}</a>{% endfor %}
+</div>{% endif %}

@@ -36,12 +36,13 @@ def editable(user):
 def widgets_for(user, board, editing):
     """[(widget, runnable)] in order. runnable=False: heavy query waiting for approval (as of
     its last health check; the server re-checks when the widget loads)."""
-    return [(w, not w.query.blocked) for w in board.widgets.select_related("query", "query__owner")]
+    return [(w, not w.query.blocked and not w.query.archived_at)
+            for w in board.widgets.select_related("query", "query__owner")]
 
 
 def addable_queries(user):
     """Saved queries for the 'Add a widget' picker: the user's own first, then everyone else's."""
-    return list(Query.objects.select_related("owner").order_by("name")[:1000])
+    return list(Query.objects.filter(archived_at__isnull=True).select_related("owner").order_by("name")[:1000])
 
 
 def add_widget(board, query, width=3):

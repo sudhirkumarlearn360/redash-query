@@ -45,6 +45,28 @@ def is_heavy(level):
     return LEVELS.index(level) >= LEVELS.index(getattr(settings, "APPROVAL_LEVEL", "slow"))
 
 
+class Tag(models.Model):
+    """Free-text labels for queries and dashboards (lower-case, so 'Sales' and 'sales' are one tag)."""
+    name = models.CharField(max_length=40, unique=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+    @staticmethod
+    def parse(text):
+        """'Sales, weekly ,KPI' -> ['kpi', 'sales', 'weekly'] (at most 10, each 40 characters)."""
+        names = {t.strip().lower()[:40] for t in (text or "").replace(";", ",").split(",")}
+        return sorted(n for n in names if n)[:10]
+
+    @classmethod
+    def for_text(cls, text):
+        """Comma-separated text -> Tag objects (created on first use)."""
+        return [cls.objects.get_or_create(name=n)[0] for n in cls.parse(text)]
+
+
 class DataSource(models.Model):
     """A MySQL server people can query. "Default" reads MYSQL_* from .env (nothing secret stored here);
     others keep their password encrypted with DATA_SOURCE_KEY."""
@@ -101,6 +123,11 @@ class Query(models.Model):
     review_note = models.TextField(blank=True)
     health_level = models.CharField(max_length=12, blank=True, help_text="Last health check result")
     health_checked_at = models.DateTimeField(null=True, blank=True)
+    tags = models.ManyToManyField(Tag, blank=True, related_name="queries")
+    favorited_by = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="favorite_queries")
+    archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
 
     class Meta:
         ordering = ["name", "id"]
@@ -270,6 +297,11 @@ class Dashboard(models.Model):
     auto_refresh = models.PositiveIntegerField(choices=REFRESH, default=0)
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
+    tags = models.ManyToManyField(Tag, blank=True, related_name="dashboards")
+    favorited_by = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="favorite_dashboards")
+    archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                                    related_name="+")
 
     class Meta:
         ordering = ["name", "id"]
@@ -419,3 +451,47 @@ class AuditLog(AppendOnlyModel):
 
     def __str__(self):
         return f"{self.created:%Y-%m-%d %H:%M} {self.actor_label} {self.action} {self.target_label}"
+
+
+
+class QueryVersion(AppendOnlyModel):
+    """Every saved version of a query's SQL and settings (written on save when something changed)."""
+
+    query = models.ForeignKey(Query, null=True, on_delete=models.SET_NULL, related_name="versions")
+    query_name = models.CharField(max_length=200, blank=True)
+    number = models.PositiveIntegerField()
+    name = models.CharField(max_length=200)
+    location = models.CharField(max_length=140, blank=True)
+    sql = models.TextField()
+    params = models.JSONField(default=list, blank=True)
+    chart = models.CharField(max_length=10, blank=True)
+    x_col = models.CharField(max_length=100, blank=True)
+    y_col = models.CharField(max_length=100, blank=True)
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="+")
+    author_label = models.CharField(max_length=254, blank=True)
+    note = models.CharField(max_length=200, blank=True)
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-number"]
+        constraints = [models.UniqueConstraint(fields=["query", "number"], name="query_version_number")]
+
+
+class Snippet(models.Model):
+    """Reusable SQL: type the trigger in the editor and press Tab, or pick it from Insert snippet."""
+
+    trigger = models.SlugField(max_length=40, unique=True,
+                               help_text="What you type in the editor, e.g. last_week (letters, numbers, - and _).")
+    description = models.CharField(max_length=200, blank=True)
+    sql = models.TextField("SQL")
+    author = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                               related_name="snippets")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["trigger"]
+
+    def __str__(self):
+        return self.trigger
