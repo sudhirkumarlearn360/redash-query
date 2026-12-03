@@ -1,0 +1,74 @@
+# Simple Dash with Docker Compose: web + scheduler + MySQL (app data) + Redis (cache).
+#   cd simple-dash && cp deploy/docker/.env.docker.example deploy/docker/.env.docker   # then edit it
+#   docker compose -f deploy/docker/docker-compose.yml --env-file deploy/docker/.env.docker up -d --build
+# The MySQL people query (the data sources) stays outside this stack.
+name: simpledash
+
+x-app: &app
+  build:
+    context: ../..
+    dockerfile: deploy/docker/Dockerfile
+  image: simpledash:latest
+  env_file: .env.docker
+  environment:
+    APP_DB_HOST: mysql
+    APP_DB_PORT: "3306"
+    APP_DB_NAME: ${APP_DB_NAME:-simpledash}
+    APP_DB_USER: ${APP_DB_USER:-simpledash}
+    APP_DB_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env.docker}
+    REDIS_URL: redis://redis:6379/0
+  depends_on:
+    mysql: {condition: service_healthy}
+    redis: {condition: service_healthy}
+  restart: unless-stopped
+  volumes:
+    - appdata:/data
+
+services:
+  web:
+    <<: *app
+    command: ["web"]
+    ports:
+      - "${WEB_PORT:-8080}:8000"
+
+  scheduler:
+    <<: *app
+    command: ["scheduler"]
+    healthcheck:
+      disable: true            # no web server in this container
+    depends_on:
+      web: {condition: service_healthy}
+
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_unicode_ci"]
+    environment:
+      MYSQL_DATABASE: ${APP_DB_NAME:-simpledash}
+      MYSQL_USER: ${APP_DB_USER:-simpledash}
+      MYSQL_PASSWORD: ${APP_DB_PASSWORD:?set APP_DB_PASSWORD in .env.docker}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?set MYSQL_ROOT_PASSWORD in .env.docker}
+    volumes:
+      - mysqldata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+volumes:
+  appdata:
+  mysqldata:
+  redisdata:

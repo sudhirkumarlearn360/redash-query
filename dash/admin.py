@@ -66,9 +66,9 @@ class _ReadOnly(admin.ModelAdmin):
 @admin.register(AuditLog)
 class AuditLogAdmin(_ReadOnly):
     list_display = ["created", "actor_label", "action", "target_type", "target_label", "summary", "source", "ip"]
-    list_filter = ["action", "target_type", "source"]
+    # Date filter by ranges (works on MySQL without time-zone tables; date_hierarchy would not).
+    list_filter = [("created", admin.DateFieldListFilter), "action", "target_type", "source"]
     search_fields = ["actor_label", "target_label", "action", "target_id"]
-    date_hierarchy = "created"
     readonly_fields = ["created", "actor_label", "actor", "action", "target_type", "target_id", "target_label",
                        "changes_pretty", "source", "ip"]
     fields = readonly_fields

@@ -1,4 +1,6 @@
 {% extends "dash/base.html" %}
+{% load static %}
+{% block chartjs %}<script src="{% static 'vendor/chartjs-4.4.1/chart.umd.min.js' %}"></script>{% endblock %}
 {% block title %}{{ board.name }}{% endblock %}
 {% block head %}
 <style>

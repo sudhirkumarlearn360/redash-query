@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+deploy/docker/.env.docker
+.venv/
+.cache/
+__pycache__/
+*.pyc
+app.sqlite3*
+staticfiles/
+*.log
+.git/

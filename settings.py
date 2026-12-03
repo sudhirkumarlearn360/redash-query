@@ -1,13 +1,31 @@
-from django.core.exceptions import ImproperlyConfigured
+"""Simple Dash settings. Everything comes from `.env` (or real environment variables, which win).
+
+ENVIRONMENT=development (default): works out of the box on a laptop - SQLite, file cache, runserver.
+ENVIRONMENT=production: refuses to start unless it is safe - MySQL app database, Redis cache,
+DEBUG off, a real SECRET_KEY, https SITE_URL, Google sign-in configured. See deploy/aws/README.md.
+"""
 import os
+import re
 from pathlib import Path
+
+from django.core.exceptions import ImproperlyConfigured
 
 BASE_DIR = Path(__file__).resolve().parent
 
 
+def _parse_env_value(raw):
+    """'value', "value", value  # comment  ->  value"""
+    raw = raw.strip()
+    if raw[:1] in ("'", '"'):
+        quote = raw[0]
+        end = raw.find(quote, 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    return re.split(r"\s+#", raw, maxsplit=1)[0].strip()
+
+
 def _load_env(path):
     """Load KEY=VALUE lines from .env into os.environ. Real env vars win; within the file a
-    later line overrides an earlier one (like python-dotenv)."""
+    later line overrides an earlier one (like python-dotenv). Inline `# comments` are ignored."""
     if not path.exists():
         return
     values = {}
@@ -16,7 +34,8 @@ def _load_env(path):
         if not line or line.startswith("#") or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        values[key.strip()] = value.strip().strip('"').strip("'")
+        key = key.strip().removeprefix("export ").strip()
+        values[key] = _parse_env_value(value)
     for key, value in values.items():
         os.environ.setdefault(key, value)
 
@@ -24,16 +43,46 @@ def _load_env(path):
 _load_env(BASE_DIR / ".env")
 env = os.environ.get
 
-SECRET_KEY = env("SECRET_KEY") or "dev-only-change-me"
-DEBUG = env("DEBUG", "1") == "1"
-ALLOWED_HOSTS = [h.strip() for h in env("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
+
+def env_bool(name, default=False):
+    return str(env(name, "1" if default else "0")).strip().lower() in ("1", "true", "yes", "on")
+
+
+def env_int(name, default):
+    """Empty or missing -> default."""
+    value = str(env(name, "") or "").strip()
+    return int(value) if value else int(default)
+
+
+def env_float(name, default):
+    value = str(env(name, "") or "").strip()
+    return float(value) if value else float(default)
+
+
+def env_list(name, default=""):
+    return [x.strip() for x in env(name, default).split(",") if x.strip()]
+
+
+ENVIRONMENT = env("ENVIRONMENT", "development").strip().lower()
+if ENVIRONMENT not in ("development", "production"):
+    raise ImproperlyConfigured("ENVIRONMENT must be 'development' or 'production'")
+PRODUCTION = ENVIRONMENT == "production"
+
+PLACEHOLDER_SECRETS = {"", "dev-only-change-me", "change-me", "changeme"}
+SECRET_KEY = env("SECRET_KEY", "").strip() or "dev-only-change-me"
+DEBUG = env_bool("DEBUG", default=not PRODUCTION)
+ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1")
 ROOT_URLCONF = "urls"
+WSGI_APPLICATION = "wsgi.application"
 INSTALLED_APPS = [
     "django.contrib.admin", "django.contrib.auth", "django.contrib.contenttypes",
     "django.contrib.sessions", "django.contrib.messages", "django.contrib.staticfiles", "dash",
 ]
 MIDDLEWARE = [
+    "dash.security.HealthCheckMiddleware",          # first: the load balancer probes by IP, before host checks
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    "dash.security.SecurityHeadersMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -41,6 +90,7 @@ MIDDLEWARE = [
     "dash.sso.SignedOutMiddleware",
     "dash.audit.AuditContextMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
 TEMPLATES = [{
     "BACKEND": "django.template.backends.django.DjangoTemplates",
@@ -52,48 +102,89 @@ TEMPLATES = [{
         "dash.context.nav",
     ], "builtins": ["dash.templatetags.dash_extras"]},
 }]
-# App's own data (saved queries, history) lives in SQLite; queries run against MySQL below.
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / env("APP_DB_FILE", "app.sqlite3")}}
-# File cache: shared by all server processes, no extra service needed.
-CACHES = {"default": {"BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
-                      "LOCATION": BASE_DIR / ".cache"}}
+
+# ---------------------------------------------------------------- app database (Simple Dash's own data)
+# Saved queries, dashboards, people and logs. Not the MySQL you query (that's the data sources).
+APP_DB = {k: env(f"APP_DB_{k}", "").strip() for k in ("HOST", "PORT", "NAME", "USER", "PASSWORD")}
+APP_DB_IS_MYSQL = bool(APP_DB["NAME"] and APP_DB["USER"])
+if APP_DB_IS_MYSQL:
+    DATABASES = {"default": {
+        "ENGINE": "django.db.backends.mysql",
+        "HOST": APP_DB["HOST"] or "127.0.0.1", "PORT": APP_DB["PORT"] or "3306",
+        "NAME": APP_DB["NAME"], "USER": APP_DB["USER"], "PASSWORD": APP_DB["PASSWORD"],
+        "CONN_MAX_AGE": env_int("APP_DB_CONN_MAX_AGE", 60), "CONN_HEALTH_CHECKS": True,
+        "OPTIONS": {"charset": "utf8mb4", "isolation_level": "read committed",
+                    "init_command": "SET sql_mode='STRICT_TRANS_TABLES,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO'",
+                    "connect_timeout": 10},
+        "TEST": {"CHARSET": "utf8mb4", "COLLATION": "utf8mb4_unicode_ci"},
+    }}
+else:   # development only (production refuses below)
+    DATABASES = {"default": {
+        "ENGINE": "django.db.backends.sqlite3", "NAME": BASE_DIR / env("APP_DB_FILE", "app.sqlite3"),
+        "OPTIONS": {"timeout": 20, "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;"},
+    }}
+
+# ---------------------------------------------------------------- cache (shared by all workers)
+REDIS_URL = env("REDIS_URL", "").strip()
+if REDIS_URL:
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.redis.RedisCache", "LOCATION": REDIS_URL,
+                          "KEY_PREFIX": env("CACHE_PREFIX", "sd"), "TIMEOUT": 300}}
+else:   # development: a folder shared by runserver processes
+    CACHES = {"default": {"BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+                          "LOCATION": BASE_DIR / ".cache", "OPTIONS": {"MAX_ENTRIES": 5000}}}
+
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+
+# ---------------------------------------------------------------- static files (whitenoise)
 STATIC_URL = "static/"
+STATIC_ROOT = Path(env("STATIC_ROOT", str(BASE_DIR / "staticfiles")))
+STORAGES = {
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+    # production: hashed, compressed files cached for a year; development: served straight from the apps
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage" if PRODUCTION
+                    else "django.contrib.staticfiles.storage.StaticFilesStorage"},
+}
+WHITENOISE_MAX_AGE = 31536000 if PRODUCTION else 0
+
 LOGIN_URL = "/login/"
 LOGIN_REDIRECT_URL = "/"
 LOGOUT_REDIRECT_URL = "/login/"
 USE_TZ = True
 TIME_ZONE = env("TIME_ZONE", "Asia/Kolkata")
 
-# Target MySQL to query. Use a read-only user outside local testing.
+# ---------------------------------------------------------------- the MySQL you query (default data source)
+# More data sources can be added in Admin > Data sources; this one becomes "Default".
 TARGET_DB = {
     "host": env("MYSQL_HOST", "127.0.0.1"),
-    "port": int(env("MYSQL_PORT", "3306")),
+    "port": env_int("MYSQL_PORT", 3306),
     "user": env("MYSQL_USER", "root"),
     "password": env("MYSQL_PASSWORD", ""),
     "database": env("MYSQL_DB") or None,
 }
 # Optional: only these databases appear in the sidebar / can be selected (comma-separated).
 # Real isolation comes from MySQL grants on MYSQL_USER.
-ALLOWED_DATABASES = {d.strip() for d in env("ALLOWED_DATABASES", "").split(",") if d.strip()}
+ALLOWED_DATABASES = set(env_list("ALLOWED_DATABASES"))
+# Encrypts data-source passwords stored in the app database (Fernet). Required in production.
+DATA_SOURCE_KEY = env("DATA_SOURCE_KEY", "").strip()
 # Results: every row is shown (paged) up to a safety cap; above it the user gets a hint, never a cut table.
-LIMIT_ROWS = int(env("LIMIT_ROWS", env("MAX_ROWS", "1000")))        # the optional "Limit N" tick box
-MAX_RESULT_ROWS = int(env("MAX_RESULT_ROWS", "100000"))             # browser safety cap (rows)
-MAX_RESULT_MB = int(env("MAX_RESULT_MB", "50"))                     # browser safety cap (size)
-RESULT_HINT_ROWS = int(env("RESULT_HINT_ROWS", "10000"))            # "large result" hint above this
-RESULT_CACHE_MAX_MB = int(env("RESULT_CACHE_MAX_MB", "5"))          # bigger dashboard results aren't cached
-DOWNLOAD_TIMEOUT_MS = int(env("DOWNLOAD_TIMEOUT_MS", "300000"))      # downloads may run longer than the editor
-DOWNLOAD_MAX_MB = int(env("DOWNLOAD_MAX_MB", "1024"))                # biggest file we build for a download
-DOWNLOAD_CONCURRENCY = int(env("DOWNLOAD_CONCURRENCY", "2"))         # downloads running at once, per user
-DOWNLOAD_RATE_PER_HOUR = int(env("DOWNLOAD_RATE_PER_HOUR", "60"))    # downloads per user per hour
-MAX_SQL_CHARS = int(env("MAX_SQL_CHARS", "100000"))
-QUERY_TIMEOUT_MS = int(env("QUERY_TIMEOUT_MS", "30000"))
-SCHEMA_CACHE_SECONDS = int(env("SCHEMA_CACHE_SECONDS", "600"))
-SCHEMA_CHECK_SECONDS = int(env("SCHEMA_CHECK_SECONDS", "30"))  # how soon new tables/databases show up
-RESULT_CACHE_SECONDS = int(env("RESULT_CACHE_SECONDS", "300"))
+LIMIT_ROWS = env_int("LIMIT_ROWS", env_int("MAX_ROWS", 1000))        # the optional "Limit N" tick box
+MAX_RESULT_ROWS = env_int("MAX_RESULT_ROWS", 100000)             # browser safety cap (rows)
+MAX_RESULT_MB = env_int("MAX_RESULT_MB", 50)                     # browser safety cap (size)
+RESULT_HINT_ROWS = env_int("RESULT_HINT_ROWS", 10000)            # "large result" hint above this
+RESULT_CACHE_MAX_MB = env_int("RESULT_CACHE_MAX_MB", 5)          # bigger dashboard results aren't cached
+DOWNLOAD_TIMEOUT_MS = env_int("DOWNLOAD_TIMEOUT_MS", 300000)      # downloads may run longer than the editor
+DOWNLOAD_MAX_MB = env_int("DOWNLOAD_MAX_MB", 1024)                # biggest file we build for a download
+DOWNLOAD_CONCURRENCY = env_int("DOWNLOAD_CONCURRENCY", 2)         # downloads running at once, per user
+DOWNLOAD_RATE_PER_HOUR = env_int("DOWNLOAD_RATE_PER_HOUR", 60)    # downloads per user per hour
+DOWNLOAD_TMP_DIR = env("DOWNLOAD_TMP_DIR", "").strip() or None       # on disk, not a RAM /tmp, in production
+MAX_SQL_CHARS = env_int("MAX_SQL_CHARS", 100000)
+QUERY_TIMEOUT_MS = env_int("QUERY_TIMEOUT_MS", 30000)
+SCHEMA_CACHE_SECONDS = env_int("SCHEMA_CACHE_SECONDS", 600)
+SCHEMA_CHECK_SECONDS = env_int("SCHEMA_CHECK_SECONDS", 30)  # how soon new tables/databases show up
+RESULT_CACHE_SECONDS = env_int("RESULT_CACHE_SECONDS", 300)
 # Health check: estimated rows MySQL must read before a query counts as slow / dangerous.
-HEALTH_WARN_ROWS = int(env("HEALTH_WARN_ROWS", "1000000"))
-HEALTH_DANGER_ROWS = int(env("HEALTH_DANGER_ROWS", "20000000"))
+HEALTH_WARN_ROWS = env_int("HEALTH_WARN_ROWS", 1000000)
+HEALTH_DANGER_ROWS = env_int("HEALTH_DANGER_ROWS", 20000000)
 # Heavy queries need an approver's OK before they run: "slow" (Slow + Will choke) or "choke" (Will choke only)
 APPROVAL_LEVEL = env("APPROVAL_LEVEL", "slow").strip().lower()
 if APPROVAL_LEVEL not in ("slow", "choke"):
@@ -102,18 +193,17 @@ if APPROVAL_LEVEL not in ("slow", "choke"):
 ANTHROPIC_API_KEY = env("ANTHROPIC_API_KEY", "")
 AI_MODEL = env("AI_MODEL", "claude-opus-5-5")
 AI_EFFORT = env("AI_EFFORT", "medium")
-AI_DAILY_LIMIT = int(env("AI_DAILY_LIMIT", "50"))
-AI_TIMEOUT = float(env("AI_TIMEOUT", "90"))
-AI_CACHE_HOURS = int(env("AI_CACHE_HOURS", "24"))
+AI_DAILY_LIMIT = env_int("AI_DAILY_LIMIT", 50)
+AI_TIMEOUT = env_float("AI_TIMEOUT", 90)
+AI_CACHE_HOURS = env_int("AI_CACHE_HOURS", 24)
 
-# --- Sign-in: Google Workspace only. No passwords anywhere (app and admin). ---
+# ---------------------------------------------------------------- sign-in: Google Workspace only
 GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID", "").strip()
 GOOGLE_CLIENT_SECRET = env("GOOGLE_CLIENT_SECRET", "").strip()
 SSO_ALLOWED_DOMAINS = [d.strip().lower().lstrip("@") for d in env("SSO_ALLOWED_DOMAINS", "").split(",") if d.strip()]
 SITE_URL = env("SITE_URL", "http://127.0.0.1:8000" if DEBUG else "").strip().rstrip("/")
-SESSION_HOURS = float(env("SESSION_HOURS", "12"))
-LOGIN_LINK_MINUTES = int(env("LOGIN_LINK_MINUTES", "10"))
-BEHIND_TLS_PROXY = env("BEHIND_TLS_PROXY", "0") == "1"
+SESSION_HOURS = env_float("SESSION_HOURS", 12)
+LOGIN_LINK_MINUTES = env_int("LOGIN_LINK_MINUTES", 10)
 
 AUTHENTICATION_BACKENDS = ["dash.sso.SSOBackend"]        # refuses passwords; permissions as usual
 SESSION_COOKIE_AGE = int(SESSION_HOURS * 3600)
@@ -121,12 +211,68 @@ SESSION_COOKIE_SAMESITE = "Lax"                           # Google's redirect ba
 SESSION_COOKIE_SECURE = CSRF_COOKIE_SECURE = not DEBUG
 CSRF_TRUSTED_ORIGINS = [SITE_URL] if SITE_URL else []
 CSRF_FAILURE_VIEW = "dash.sso_views.csrf_failure"
+
+# ---------------------------------------------------------------- behind the AWS load balancer
+# ALB terminates HTTPS and sends X-Forwarded-Proto / X-Forwarded-For.
+BEHIND_TLS_PROXY = env_bool("BEHIND_TLS_PROXY")
+# How many proxies append to X-Forwarded-For in front of Django (ALB = 1; nginx passes it through unchanged).
+TRUSTED_PROXY_HOPS = env_int("TRUSTED_PROXY_HOPS", 1 if BEHIND_TLS_PROXY else 0)
 if BEHIND_TLS_PROXY:
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = False
+
+# ---------------------------------------------------------------- security headers
+SECURE_SSL_REDIRECT = PRODUCTION and env_bool("SECURE_SSL_REDIRECT", default=True)
+SECURE_REDIRECT_EXEMPT = [r"^healthz/?$"]
+SECURE_HSTS_SECONDS = env_int("HSTS_SECONDS", 31536000 if PRODUCTION else 0)
+SECURE_HSTS_INCLUDE_SUBDOMAINS = env_bool("HSTS_INCLUDE_SUBDOMAINS")
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+X_FRAME_OPTIONS = "DENY"
+# HSTS preload / includeSubDomains are opt-in (they would force every company subdomain onto https).
+SILENCED_SYSTEM_CHECKS = ["security.W021"] + ([] if SECURE_HSTS_INCLUDE_SUBDOMAINS else ["security.W005"])
+# Sites allowed to show embedded widgets in an <iframe> (e.g. https://intranet.careers360.com).
+EMBED_ALLOWED_ORIGINS = env_list("EMBED_ALLOWED_ORIGINS")
+
+# ---------------------------------------------------------------- email (alerts) and scheduler
+EMAIL_HOST = env("EMAIL_HOST", "")
+EMAIL_PORT = env_int("EMAIL_PORT", 587)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", "")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", "")
+EMAIL_USE_TLS = env_bool("EMAIL_USE_TLS", default=True)
+EMAIL_TIMEOUT = 15
+DEFAULT_FROM_EMAIL = env("EMAIL_FROM", "Simple Dash <noreply@localhost>")
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
+EMAIL_BACKEND = ("django.core.mail.backends.smtp.EmailBackend" if EMAIL_HOST
+                 else "django.core.mail.backends.console.EmailBackend")
+ADMINS = [("Admin", a) for a in env_list("ERROR_EMAILS")]   # optional: emails for server errors
+SCHEDULER_CONCURRENCY = env_int("SCHEDULER_CONCURRENCY", 3)
+SCHEDULER_TICK_SECONDS = env_int("SCHEDULER_TICK_SECONDS", 30)
+RESULT_STORE_MAX_MB = env_int("RESULT_STORE_MAX_MB", 20)
+
+# ---------------------------------------------------------------- logging: to the console
+# journald (systemd) or `docker logs` keep it. Request errors include the traceback.
+LOGGING = {
+    "version": 1, "disable_existing_loggers": False,
+    "formatters": {"plain": {"format": "%(asctime)s %(levelname)s %(name)s: %(message)s"}},
+    "filters": {"require_debug_false": {"()": "django.utils.log.RequireDebugFalse"}},
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "plain"},
+        "mail_admins": {"class": "django.utils.log.AdminEmailHandler", "level": "ERROR",
+                        "filters": ["require_debug_false"]},
+    },
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "django.request": {"handlers": ["console", "mail_admins"], "level": "ERROR", "propagate": False},
+        "django.security": {"handlers": ["console"], "level": "WARNING", "propagate": False},
+        "dash": {"handlers": ["console"], "level": env("LOG_LEVEL", "INFO"), "propagate": False},
+    },
+}
 
 
+# ---------------------------------------------------------------- startup checks
 def check_sso(debug, client_id, client_secret, domains, site_url, allowed_hosts):
-    """Problems with the sign-in settings (empty list = fine). Run at startup."""
+    """Problems with the sign-in settings (empty list = fine)."""
     from urllib.parse import urlsplit
     from django.http.request import validate_host
     problems = []
@@ -150,6 +296,27 @@ def check_sso(debug, client_id, client_secret, domains, site_url, allowed_hosts)
     return problems
 
 
-_sso_problems = check_sso(DEBUG, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SSO_ALLOWED_DOMAINS, SITE_URL, ALLOWED_HOSTS)
-if _sso_problems:
-    raise ImproperlyConfigured("Sign-in settings: " + "; ".join(_sso_problems))
+def check_production(production, debug, secret_key, app_db_mysql, redis_url, data_source_key):
+    """ENVIRONMENT=production must be safe: no SQLite, no DEBUG, real secrets, shared cache."""
+    if not production:
+        return []
+    problems = []
+    if debug:
+        problems.append("DEBUG must be 0")
+    if secret_key in PLACEHOLDER_SECRETS or len(secret_key) < 50:
+        problems.append("SECRET_KEY must be a random value of 50+ characters "
+                        "(python -c \"import secrets;print(secrets.token_urlsafe(50))\")")
+    if not app_db_mysql:
+        problems.append("set APP_DB_HOST / APP_DB_NAME / APP_DB_USER / APP_DB_PASSWORD: "
+                        "SQLite is not used in production")
+    if not redis_url:
+        problems.append("REDIS_URL is required (e.g. redis://127.0.0.1:6379/0)")
+    if len(data_source_key) < 32:
+        problems.append("DATA_SOURCE_KEY is required (32+ characters; encrypts data-source passwords)")
+    return problems
+
+
+_problems = (check_production(PRODUCTION, DEBUG, SECRET_KEY, APP_DB_IS_MYSQL, REDIS_URL, DATA_SOURCE_KEY)
+             + check_sso(DEBUG, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, SSO_ALLOWED_DOMAINS, SITE_URL, ALLOWED_HOSTS))
+if _problems:
+    raise ImproperlyConfigured(f"Settings ({ENVIRONMENT}): " + "; ".join(_problems))

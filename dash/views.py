@@ -1,4 +1,5 @@
 import json
+import os
 import tempfile
 import time
 from datetime import timedelta
@@ -643,7 +644,10 @@ def _download(request, sql, database, fmt, limit=False, query=None, name="query"
     log = DownloadLog(user=request.user, query=query, database=database or "", sql=sql,
                       sql_hash=fingerprint(database or None, sql), fmt=fmt)
     start = time.monotonic()
-    tmp = tempfile.NamedTemporaryFile(prefix="simpledash-", suffix="." + export.FORMATS[fmt][1])
+    if settings.DOWNLOAD_TMP_DIR:            # on disk: a big file mustn't fill a RAM-backed /tmp
+        os.makedirs(settings.DOWNLOAD_TMP_DIR, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(prefix="simpledash-", suffix="." + export.FORMATS[fmt][1],
+                                      dir=settings.DOWNLOAD_TMP_DIR)
     try:
         counter = export.write(fmt, runner.stream(sql, database or None, limit=limit, clean=False), tmp, title=name)
         log.rows, log.bytes, log.ok = counter.rows, counter.bytes, True

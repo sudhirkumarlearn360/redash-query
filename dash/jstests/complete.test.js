@@ -1,6 +1,6 @@
-// Run: node dash/static/dash/complete.test.js
+// Run: node dash/jstests/complete.test.js
 const assert = require("assert");
-const {suggest} = require("./complete.js");
+const {suggest} = require("../static/dash/complete.js");
 const schema = {
   queue_student: ["id", "token", "status", "name", "created_at", "created_by"],
   queue_note: ["id", "student_id", "text", "created"],

@@ -1,6 +1,6 @@
-// Run: node dash/static/dash/sqltools.test.js
+// Run: node dash/jstests/sqltools.test.js
 const assert = require("assert");
-const {statements, statementAt, toggleComment} = require("./sqltools.js");
+const {statements, statementAt, toggleComment} = require("../static/dash/sqltools.js");
 let n = 0; const t = (name, fn) => { fn(); n++; console.log("ok -", name); };
 const at = s => { const i = s.indexOf("|"); const sql = s.replace("|", ""); const r = statementAt(sql, i); return r && r.text; };
 
@@ -41,7 +41,7 @@ t("toggle comment removes -- and # when all lines are commented", () => {
 t("mixed lines get commented (not uncommented)", () => {
   assert.deepStrictEqual(toggleComment(["-- a", "b"]), ["-- -- a", "-- b"]);
 });
-const {lineBlocks} = require("./sqltools.js");
+const {lineBlocks} = require("../static/dash/sqltools.js");
 const P = (line, ch) => ({line, ch});
 t("cursor only -> its own line", () => assert.deepStrictEqual(lineBlocks([{from: P(3, 4), to: P(3, 4)}]), [[3, 3]]));
 t("multi-line selection, either direction", () => {

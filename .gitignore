@@ -4,3 +4,8 @@
 app.sqlite3
 __pycache__/
 *.pyc
+app.sqlite3-*
+staticfiles/
+*.log
+.env.docker
+deploy/docker/.env

@@ -174,8 +174,9 @@ def review(sql, database, user, force=False):
                                            created__gte=since).first()
         if hit:
             return {**hit.result, "cached": True, "id": hit.pk}
-    used_today = QueryAnalysis.objects.filter(source="ai", user=user,
-                                              created__date=timezone.localdate()).count()
+    # A datetime range, not created__date: that needs MySQL's time-zone tables, which are often missing.
+    day_start = timezone.localtime().replace(hour=0, minute=0, second=0, microsecond=0)
+    used_today = QueryAnalysis.objects.filter(source="ai", user=user, created__gte=day_start).count()
     if used_today >= settings.AI_DAILY_LIMIT:
         raise AIError(f"Daily AI limit reached ({settings.AI_DAILY_LIMIT}). Try again tomorrow.", status=429)
 

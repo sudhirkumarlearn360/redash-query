@@ -2325,22 +2325,111 @@ class OwnerMigrationTests(TestCase):
         from django.apps import apps as global_apps
         from django.db import connection
         mig = importlib.import_module("dash.migrations.0013_owner_admin_audit")
-        with connection.cursor() as c:
-            c.execute("DROP INDEX IF EXISTS sd_one_owner")            # simulate the pre-upgrade database
+        idx = importlib.import_module("dash.migrations.0014_one_owner_all_databases")
+        # MySQL commits on DDL, which would leak rows into other tests: there, keep the index and
+        # simulate the "second superuser" as a staff account instead.
+        two_owners = connection.vendor != "mysql"
+        if two_owners:
+            idx.drop_one_owner_index(connection)                      # simulate the pre-upgrade database
         try:
             first = User.objects.create(username="first", email="first@careers360.com", is_superuser=True,
                                         is_staff=True)
-            second = User.objects.create(username="second", is_superuser=True, is_staff=True)
+            second = User.objects.create(username="second", is_superuser=two_owners, is_staff=True)
             staff = User.objects.create(username="staffer", is_staff=True)
             multi = User.objects.create(username="multi")
             multi.groups.add(Group.objects.get(name="Viewers"), Group.objects.get(name="Approvers"))
             mig.owner_and_admins(global_apps, None)
         finally:
-            with connection.cursor() as c:
-                c.execute(mig.ONE_OWNER["sqlite"])
+            if two_owners:
+                idx.create_one_owner_index(connection)
         from . import roles
         got = {u.username: roles.role_of(u) for u in User.objects.filter(pk__in=[first.pk, second.pk, staff.pk,
                                                                                  multi.pk])}
         self.assertEqual(got, {"first": "owner", "second": "admin", "staffer": "admin", "multi": "approver"})
         self.assertEqual(User.objects.get(pk=multi.pk).groups.count(), 1)
-        self.assertTrue(AuditLog.objects.filter(source="migration", target_label="second").exists())
+        if two_owners:
+            self.assertTrue(AuditLog.objects.filter(source="migration", target_label="second").exists())
+
+
+# ================================================================ production foundation
+class EnvParsingTests(TestCase):
+    def test_inline_comments_quotes_and_export(self):
+        import settings as project_settings
+        p = project_settings._parse_env_value
+        self.assertEqual(p("1     # only behind the ALB"), "1")
+        self.assertEqual(p("'a # not a comment'"), "a # not a comment")
+        self.assertEqual(p('"quoted"  # c'), "quoted")
+        self.assertEqual(p("abc#def"), "abc#def")              # '#' inside a value is kept
+        self.assertEqual(p(""), "")
+
+
+class ProductionSettingsTests(TestCase):
+    def problems(self, **kw):
+        import settings as s
+        args = dict(production=True, debug=False, secret_key="x" * 60, app_db_mysql=True,
+                    redis_url="redis://127.0.0.1:6379/0", data_source_key="k" * 40)
+        args.update(kw)
+        return s.check_production(**args)
+
+    def test_production_must_be_safe(self):
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(self.problems(production=False, debug=True, secret_key="", app_db_mysql=False,
+                                       redis_url="", data_source_key=""), [])     # development: anything goes
+        for bad, needle in [(dict(debug=True), "DEBUG"), (dict(secret_key="dev-only-change-me"), "SECRET_KEY"),
+                            (dict(secret_key="short"), "SECRET_KEY"), (dict(app_db_mysql=False), "SQLite"),
+                            (dict(redis_url=""), "REDIS_URL"), (dict(data_source_key=""), "DATA_SOURCE_KEY")]:
+            msgs = " ".join(self.problems(**bad))
+            self.assertIn(needle, msgs, bad)
+
+
+@override_settings(CACHES=LOCMEM)
+class HealthAndHeadersTests(TestCase):
+    def test_healthz_works_for_the_load_balancer(self):
+        r = self.client.get("/healthz", HTTP_HOST="10.0.3.17")          # ALB probes by private IP
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.json(), {"ok": True, "database": "ok", "cache": "ok"})
+        self.assertEqual(r["Cache-Control"], "no-store")
+
+    def test_healthz_reports_a_broken_database(self):
+        from django.db import connection
+        with patch.object(connection, "cursor", side_effect=Exception("down")):
+            r = self.client.get("/healthz/")
+        self.assertEqual(r.status_code, 503)
+        self.assertEqual(r.json()["database"], "error")
+
+    def test_security_headers_on_every_page(self):
+        r = self.client.get("/login/")
+        self.assertIn("frame-ancestors 'none'", r["Content-Security-Policy"])
+        self.assertIn("object-src 'none'", r["Content-Security-Policy"])
+        self.assertEqual(r["X-Frame-Options"], "DENY")
+        self.assertEqual(r["X-Content-Type-Options"], "nosniff")
+        self.assertIn("camera=()", r["Permissions-Policy"])
+
+    def test_client_ip_behind_the_alb(self):
+        from django.test import RequestFactory
+        from .security import client_ip
+        rf = RequestFactory()
+        with override_settings(TRUSTED_PROXY_HOPS=1):
+            req = rf.get("/", HTTP_X_FORWARDED_FOR="6.6.6.6, 203.0.113.9", REMOTE_ADDR="10.0.0.5")
+            self.assertEqual(client_ip(req), "203.0.113.9")        # the spoofed first entry is ignored
+            self.assertEqual(client_ip(rf.get("/", REMOTE_ADDR="10.0.0.5")), "10.0.0.5")
+            self.assertEqual(client_ip(rf.get("/", HTTP_X_FORWARDED_FOR="not-an-ip", REMOTE_ADDR="10.0.0.5")),
+                             "10.0.0.5")
+        with override_settings(TRUSTED_PROXY_HOPS=0):
+            self.assertEqual(client_ip(rf.get("/", HTTP_X_FORWARDED_FOR="6.6.6.6", REMOTE_ADDR="10.0.0.5")),
+                             "10.0.0.5")
+
+
+class DoctorTests(TestCase):
+    def test_doctor_reports_each_part(self):
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        with patch("dash.datasources.test_connection", return_value={"version": "MySQL 8", "databases": 3}):
+            try:
+                call_command("doctor", stdout=out)
+            except SystemExit:
+                pass
+        text = out.getvalue()
+        for part in ("app database", "migrations", "cache", "Google sign-in", "owner", "scheduler"):
+            self.assertIn(part, text)

@@ -1,0 +1,23 @@
+[Unit]
+Description=Simple Dash scheduler (scheduled refresh and alerts)
+After=network.target mysql.service redis-server.service simpledash.service
+Wants=mysql.service redis-server.service
+
+[Service]
+User=simpledash
+Group=simpledash
+WorkingDirectory=__SRC__
+Environment=TMPDIR=/var/lib/simpledash/tmp
+ExecStart=/opt/simpledash/venv/bin/python manage.py run_scheduler
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=120
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/simpledash __SRC__
+
+[Install]
+WantedBy=multi-user.target

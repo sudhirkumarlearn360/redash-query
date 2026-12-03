@@ -246,11 +246,8 @@ def use_link(token, ip=None):
 
 # ---------------------------------------------------------------- audit
 def client_ip(request):
-    if settings.BEHIND_TLS_PROXY:
-        forwarded = request.META.get("HTTP_X_FORWARDED_FOR", "").split(",")[-1].strip()
-        if forwarded:
-            return forwarded
-    return request.META.get("REMOTE_ADDR") or None
+    from .security import client_ip as real_ip
+    return real_ip(request)
 
 
 def record(request, method, ok, reason="", user=None, email="", hd=""):

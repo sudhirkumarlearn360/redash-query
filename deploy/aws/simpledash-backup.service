@@ -1,0 +1,8 @@
+[Unit]
+Description=Simple Dash app database backup
+
+[Service]
+Type=oneshot
+User=simpledash
+Group=simpledash
+ExecStart=__SRC__/deploy/aws/backup.sh

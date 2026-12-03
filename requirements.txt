@@ -1,6 +1,15 @@
-Django>=5.2,<5.3
-PyMySQL>=1.1
-anthropic>=2.16
-openpyxl>=3.1,<4
-authlib>=1.9,<2
-requests>=2.31
+# Pinned versions known to work together. Upgrade deliberately, run the tests, then deploy.
+Django==5.2.19
+PyMySQL==1.2.4          # runs the queries against your data sources
+mysqlclient==2.3.2      # Django's driver for the app database on MySQL (production)
+anthropic==2.16.0
+openpyxl==3.1.5
+Authlib==1.9.11
+requests==2.34.2
+cryptography==51.0.0    # encrypts data-source passwords
+gunicorn==27.0.1
+redis==8.2.0
+whitenoise==6.12.0
+sqlparse==0.6.1         # Format SQL
+Markdown==3.11.4        # text widgets
+nh3==0.3.8              # sanitises text-widget HTML
