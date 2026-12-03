@@ -108,7 +108,7 @@ def _label(obj):
 
 
 # ---------------------------------------------------------------- what is tracked
-SECRET_FIELDS = {"password_encrypted"}          # logged as "changed", never the value
+SECRET_FIELDS = {"password_encrypted", "slack_urls"}   # logged as "changed", never the value
 
 
 def _models():
@@ -119,7 +119,7 @@ def _models():
         get_user_model(): ("user", ["username", "email", "first_name", "last_name", "is_active", "is_staff",
                                     "is_superuser"]),
         Query: ("query", ["name", "data_source_id", "database", "sql", "params", "chart", "x_col", "y_col",
-                          "owner_id", "status", "approved_by_id"]),
+                          "owner_id", "status", "approved_by_id", "schedule", "schedule_time", "schedule_day"]),
         Dashboard: ("dashboard", ["name", "description", "owner_id", "published", "auto_refresh"]),
         Widget: ("widget", ["dashboard_id", "query_id", "title", "chart", "x_col", "y_col", "width"]),
     }
@@ -154,8 +154,9 @@ def _after_save(sender, instance, created, raw=False, **kwargs):
     new = _snapshot(instance, fields)
     diff = {f: [_plain(old.get(f)), new[f]] for f in fields if _plain(old.get(f)) != new[f]}
     for f in SECRET_FIELDS & set(diff):
-        diff["password"] = ["(hidden)", "changed"]
-        del diff[f]
+        diff["password" if f == "password_encrypted" else f] = ["(hidden)", "changed"]
+        if f == "password_encrypted":
+            del diff[f]
     if not diff:
         return
     action = f"{kind}.change"

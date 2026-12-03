@@ -128,6 +128,14 @@ class Query(models.Model):
     archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
     archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                     related_name="+")
+    # scheduled refresh (run by `manage.py run_scheduler`)
+    SCHEDULES = [("", "Off"), ("15m", "Every 15 minutes"), ("30m", "Every 30 minutes"), ("1h", "Every hour"),
+                 ("daily", "Every day at…"), ("weekly", "Every week on…")]
+    schedule = models.CharField(max_length=10, choices=SCHEDULES, default="", blank=True)
+    schedule_time = models.TimeField(null=True, blank=True, help_text="For daily / weekly (TIME_ZONE)")
+    schedule_day = models.PositiveSmallIntegerField(null=True, blank=True, help_text="0 = Monday … 6 = Sunday")
+    next_run_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    schedule_error = models.CharField(max_length=300, blank=True)
 
     class Meta:
         ordering = ["name", "id"]
@@ -298,6 +306,8 @@ class Dashboard(models.Model):
     created = models.DateTimeField(auto_now_add=True)
     updated = models.DateTimeField(auto_now=True)
     tags = models.ManyToManyField(Tag, blank=True, related_name="dashboards")
+    next_run_at = models.DateTimeField(null=True, blank=True, db_index=True,
+                                       help_text="Auto-refresh also refreshes the widgets on the server")
     favorited_by = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="favorite_dashboards")
     archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
     archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
@@ -495,3 +505,70 @@ class Snippet(models.Model):
 
     def __str__(self):
         return self.trigger
+
+
+
+class QueryResult(models.Model):
+    """Latest result of a scheduled run, per query and parameter values (compressed JSON).
+    Dashboards show it ("updated 12 min ago") instead of running the query on every view."""
+
+    query = models.ForeignKey(Query, on_delete=models.CASCADE, related_name="results")
+    params_key = models.CharField(max_length=20, default="-")
+    fingerprint = models.CharField(max_length=64)
+    data = models.BinaryField()
+    row_count = models.PositiveIntegerField(default=0)
+    bytes = models.PositiveIntegerField(default=0)
+    duration_ms = models.PositiveIntegerField(default=0)
+    ran_at = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["query", "params_key"], name="one_result_per_values")]
+
+
+class Alert(models.Model):
+    """Tell people (email / Slack) when a scheduled query's value crosses a line."""
+
+    OPS = [("gt", "is greater than"), ("gte", "is at least"), ("lt", "is less than"), ("lte", "is at most"),
+           ("eq", "equals"), ("ne", "does not equal"), ("changed", "changes"), ("no_rows", "returns no rows")]
+    STATES = [("unknown", "Unknown"), ("ok", "OK"), ("triggered", "Triggered")]
+    NOTIFY = [("once", "Once, until it is back to normal"), ("each", "Every time it is checked")]
+
+    name = models.CharField(max_length=200)
+    query = models.ForeignKey(Query, on_delete=models.PROTECT, related_name="alerts")
+    column = models.CharField(max_length=100, blank=True, help_text="Value of this column in the first row")
+    op = models.CharField("condition", max_length=10, choices=OPS, default="gt")
+    value = models.CharField(max_length=200, blank=True)
+    notify = models.CharField(max_length=10, choices=NOTIFY, default="once")
+    rearm_minutes = models.PositiveIntegerField(default=0, help_text="0 = never remind while still triggered")
+    emails = models.TextField(blank=True, help_text="Comma-separated email addresses")
+    slack_urls = models.TextField(blank=True, help_text="Slack incoming-webhook URLs, one per line")
+    active = models.BooleanField(default=True)
+    state = models.CharField(max_length=10, choices=STATES, default="unknown")
+    last_value = models.CharField(max_length=200, blank=True)
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_notified_at = models.DateTimeField(null=True, blank=True)
+    owner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="alerts")
+    created = models.DateTimeField(auto_now_add=True)
+    updated = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["name"]
+
+    def __str__(self):
+        return self.name
+
+
+class AlertEvent(AppendOnlyModel):
+    """Every alert check that changed state or notified someone (kept forever)."""
+
+    alert = models.ForeignKey(Alert, null=True, on_delete=models.SET_NULL, related_name="events")
+    alert_name = models.CharField(max_length=200, blank=True)
+    state = models.CharField(max_length=10)
+    value = models.CharField(max_length=200, blank=True)
+    message = models.TextField(blank=True)
+    delivered = models.JSONField(default=dict, blank=True)
+    created = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        ordering = ["-created"]

@@ -8,8 +8,8 @@ from django.template.response import TemplateResponse
 from django.utils.html import format_html
 
 from . import approvals, datasources, roles, sso
-from .models import (AuditLog, Dashboard, DataSource, DownloadLog, LoginEvent, LoginLink, Query, QueryAnalysis,
-                     QueryReview, QueryRun, SSOIdentity, Widget)
+from .models import (Alert, AlertEvent, AuditLog, Dashboard, DataSource, DownloadLog, LoginEvent, LoginLink, Query,
+                     QueryAnalysis, QueryReview, QueryRun, SSOIdentity, Widget)
 
 
 @admin.register(Query)
@@ -190,6 +190,22 @@ class DownloadLogAdmin(_ReadOnly):
     list_select_related = ["user", "query"]
     list_filter = ["fmt", "ok"]
     search_fields = ["sql", "user__username", "user__email", "query__name"]
+
+
+@admin.register(AlertEvent)
+class AlertEventAdmin(_ReadOnly):
+    list_display = ["created", "alert_name", "state", "value", "delivered"]
+    list_filter = ["state"]
+    search_fields = ["alert_name", "message"]
+
+
+@admin.register(Alert)
+class AlertAdmin(admin.ModelAdmin):
+    list_display = ["name", "query", "op", "value", "state", "active", "owner"]
+    list_filter = ["state", "active"]
+    list_select_related = ["query", "owner"]
+    exclude = ["slack_urls"]                  # webhook URLs are secrets: change them on the Alerts page
+    readonly_fields = ["state", "last_value", "last_checked_at", "last_notified_at"]
 
 
 @admin.register(LoginEvent)

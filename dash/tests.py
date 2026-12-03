@@ -2797,3 +2797,185 @@ class QueryFeatureTests(TestCase):
         r = self.client.get("/api/search/?q=revenue&db=sales").json()
         self.assertEqual(r["tables"], [])
         self.assertEqual(r["snippets"], [])
+
+
+# ================================================================ scheduler, stored results, alerts
+@override_settings(CACHES=LOCMEM, TIME_ZONE="Asia/Kolkata")
+class SchedulerTests(TestCase):
+    def setUp(self):
+        self.ana = _person("ana@careers360.com", role="Analysts")
+
+    def test_next_run_times(self):
+        from datetime import datetime, time as dtime
+        from zoneinfo import ZoneInfo
+        from . import scheduler
+        tz = ZoneInfo("Asia/Kolkata")
+        at = datetime(2026, 12, 3, 10, 7, tzinfo=tz)                       # a Thursday
+        self.assertEqual(scheduler.next_run("15m", after=at).astimezone(tz).strftime("%H:%M"), "10:15")
+        self.assertEqual(scheduler.next_run("1h", after=at).astimezone(tz).strftime("%H:%M"), "11:00")
+        self.assertEqual(scheduler.next_run("daily", dtime(9, 0), after=at).astimezone(tz).strftime("%d %H:%M"), "04 09:00")
+        self.assertEqual(scheduler.next_run("daily", dtime(11, 30), after=at).astimezone(tz).strftime("%d %H:%M"), "03 11:30")
+        self.assertEqual(scheduler.next_run("weekly", dtime(8, 0), 0, after=at).astimezone(tz).strftime("%a %d"), "Mon 07")
+        self.assertIsNone(scheduler.next_run("", after=at))
+
+    def test_claim_moves_jobs_forward_once(self):
+        from datetime import timedelta
+        from django.utils import timezone
+        from . import scheduler
+        due = Query.objects.create(name="due", sql="SELECT 1", schedule="15m", next_run_at=timezone.now())
+        Query.objects.create(name="later", sql="SELECT 1", schedule="1h", next_run_at=timezone.now() + timedelta(hours=1))
+        Query.objects.create(name="archived", sql="SELECT 1", schedule="15m", next_run_at=timezone.now(),
+                             archived_at=timezone.now())
+        self.assertEqual(scheduler.claim(), [("query", due.pk)])
+        due.refresh_from_db()
+        self.assertGreater(due.next_run_at, timezone.now())
+        self.assertEqual(scheduler.claim(), [])                              # claimed: nobody runs it twice
+
+    def test_refresh_stores_result_and_respects_approval(self):
+        from . import runner, scheduler
+        from .models import QueryResult
+        q = Query.objects.create(name="light", sql="SELECT 1", owner=self.ana, schedule="15m")
+        with patch.object(runner, "run", return_value=dict(RESULT)), \
+             patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            ok, _ = scheduler.refresh_query(q.pk)
+        self.assertTrue(ok)
+        self.assertEqual(QueryResult.objects.get(query=q).row_count, 1)
+        self.assertEqual(QueryRun.objects.get(query=q).source, "scheduler")
+        heavy = Query.objects.create(name="heavy", sql="SELECT * FROM big", owner=self.ana, schedule="15m")
+        with patch.object(runner, "run") as run, patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            ok, msg = scheduler.refresh_query(heavy.pk)
+            run.assert_not_called()                                           # never runs unapproved
+        heavy.refresh_from_db()
+        self.assertFalse(ok)
+        self.assertIn("waiting for approval", heavy.schedule_error)
+        p = Query.objects.create(name="params", sql="SELECT {{ x }}", owner=self.ana, schedule="15m",
+                                 params=[{"name": "x", "type": "text"}])
+        self.assertFalse(scheduler.refresh_query(p.pk)[0])
+        p.refresh_from_db()
+        self.assertIn("default", p.schedule_error)
+
+    def test_dashboards_show_the_stored_result(self):
+        from . import runner, scheduler
+        q = Query.objects.create(name="s", sql="SELECT 1", owner=self.ana, schedule="15m")
+        with patch.object(runner, "run", return_value={**RESULT, "rows": [[42]]}), \
+             patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            scheduler.refresh_query(q.pk)
+        self.client.force_login(self.ana)
+        with patch.object(runner, "run") as run, patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            d = self.client.get(f"/api/query/{q.pk}/").json()
+            run.assert_not_called()
+        self.assertEqual((d["rows"], d["stored"]), ([[42]], True))
+        q.sql = "SELECT 2"                                                     # changed SQL: stored result is stale
+        q.save()
+        with patch.object(runner, "run", return_value=dict(RESULT)) as run, \
+             patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            self.client.get(f"/api/query/{q.pk}/")
+            run.assert_called_once()
+
+    def test_tick_hands_jobs_to_workers(self):
+        from django.utils import timezone
+        from . import scheduler
+        q = Query.objects.create(name="due", sql="SELECT 1", schedule="15m", next_run_at=timezone.now())
+
+        class Inline:                                                        # run the job right here
+            def submit(self, fn, *args):
+                with patch.object(scheduler, "refresh_query", return_value=(True, "")) as rq, \
+                     patch.object(scheduler, "connection"):
+                    fn(*args)
+                    rq.assert_called_once_with(q.pk)
+        with patch.object(scheduler, "_pool", Inline()):
+            self.assertEqual(scheduler.tick(), 1)
+
+    def test_schedule_page_rules(self):
+        self.client.force_login(self.ana)
+        light = Query.objects.create(name="l", sql="SELECT 1", owner=self.ana)
+        heavy = Query.objects.create(name="h", sql="SELECT * FROM big", owner=self.ana)
+        with patch("dash.analyzer.analyze", side_effect=fake_analyze):
+            self.client.post(f"/query/{light.pk}/schedule/", {"schedule": "daily", "time": "07:45"})
+            self.client.post(f"/query/{heavy.pk}/schedule/", {"schedule": "1h"})
+        light.refresh_from_db(); heavy.refresh_from_db()
+        self.assertEqual((light.schedule, light.schedule_time.strftime("%H:%M")), ("daily", "07:45"))
+        self.assertIsNotNone(light.next_run_at)
+        self.assertEqual(heavy.schedule, "")                                  # heavy + unapproved: refused
+        other = _person("bea@careers360.com", role="Analysts")
+        self.client.force_login(other)
+        self.assertEqual(self.client.post(f"/query/{light.pk}/schedule/", {"schedule": ""}).status_code, 403)
+
+
+@override_settings(CACHES=LOCMEM)
+class AlertTests(TestCase):
+    def setUp(self):
+        from .models import Alert
+        self.ana = _person("ana@careers360.com", role="Analysts")
+        self.q = Query.objects.create(name="signups", sql="SELECT 1", owner=self.ana, schedule="1h")
+        self.alert = Alert.objects.create(name="Low signups", query=self.q, column="n", op="lt", value="10",
+                                          emails="ops@careers360.com", owner=self.ana)
+
+    def data(self, n):
+        return {"columns": ["n"], "rows": [[n]]}
+
+    def test_conditions(self):
+        from . import alerts
+        from .models import Alert
+        a = Alert(column="n", op="gt", value="5")
+        self.assertEqual(alerts.evaluate(a, self.data(6))[0], "triggered")
+        self.assertEqual(alerts.evaluate(a, self.data(5))[0], "ok")
+        self.assertEqual(alerts.evaluate(Alert(column="n", op="eq", value="abc"), self.data("abc"))[0], "triggered")
+        self.assertEqual(alerts.evaluate(Alert(op="no_rows"), {"columns": ["n"], "rows": []})[0], "triggered")
+        self.assertEqual(alerts.evaluate(Alert(column="missing", op="gt", value="1"), self.data(3))[0], "unknown")
+        ch = Alert(column="n", op="changed", last_value="3")
+        self.assertEqual(alerts.evaluate(ch, self.data(3))[0], "ok")
+        self.assertEqual(alerts.evaluate(ch, self.data(4))[0], "triggered")
+
+    def test_notifies_on_change_only(self):
+        from django.core import mail
+        from . import alerts
+        from .models import Alert, AlertEvent
+        alerts.check(Alert.objects.get(pk=self.alert.pk), self.data(3))      # triggered -> email
+        alerts.check(Alert.objects.get(pk=self.alert.pk), self.data(2))      # still triggered -> quiet
+        alerts.check(Alert.objects.get(pk=self.alert.pk), self.data(50))     # back to normal -> email
+        self.assertEqual(len(mail.outbox), 2)
+        self.assertIn("TRIGGERED", mail.outbox[0].subject)
+        self.assertIn("back to normal", mail.outbox[1].subject)
+        self.assertEqual(list(AlertEvent.objects.order_by("id").values_list("state", flat=True)), ["triggered", "ok"])
+        Alert.objects.filter(pk=self.alert.pk).update(notify="each")
+        alerts.check(Alert.objects.get(pk=self.alert.pk), self.data(1))
+        alerts.check(Alert.objects.get(pk=self.alert.pk), self.data(1))
+        self.assertEqual(len(mail.outbox), 4)
+
+    def test_slack_only_to_slack_and_retry(self):
+        from . import alerts
+        with self.assertRaises(alerts.AlertSetupError):
+            alerts.parse_slack("http://169.254.169.254/latest/meta-data")
+        self.alert.slack_urls = "https://hooks.slack.com/services/T/B/x"
+        self.alert.emails = ""
+        resp = type("R", (), {"status_code": 500})()
+        with patch("dash.alerts.requests.post", return_value=resp) as post:
+            out = alerts.send(self.alert, "hello")
+        self.assertEqual(post.call_count, 2)                                  # one retry on a server error
+        self.assertEqual(out, {"slack1": "failed: HTTP 500"})
+
+    def test_alert_page(self):
+        self.client.force_login(self.ana)
+        base = {"name": "A", "query": self.q.pk, "column": "n", "op": "gt", "value": "1", "notify": "once",
+                "rearm_minutes": 0, "emails": "", "slack_urls": "", "active": "on"}
+        self.assertEqual(self.client.post("/alerts/", base).status_code, 200)                     # no recipient
+        self.assertEqual(self.client.post("/alerts/", {**base, "slack_urls": "https://evil.example/x"}).status_code, 200)
+        r = self.client.post("/alerts/", {**base, "emails": "a@careers360.com"})
+        self.assertEqual(r.status_code, 302)
+        from .models import Alert
+        a = Alert.objects.get(name="A")
+        from django.core import mail
+        self.client.post(f"/alerts/{a.pk}/", {"action": "test"})
+        self.assertIn("Test from Simple Dash", mail.outbox[-1].body)
+        self.client.force_login(_person("bea@careers360.com", role="Analysts"))
+        self.assertEqual(self.client.get(f"/alerts/{a.pk}/").status_code, 403)
+
+    def test_failed_query_makes_alerts_unknown_once(self):
+        from . import alerts
+        from .models import Alert, AlertEvent
+        Alert.objects.filter(pk=self.alert.pk).update(state="ok")
+        alerts.check_failed(self.q, "boom")
+        alerts.check_failed(self.q, "boom")
+        self.assertEqual(Alert.objects.get(pk=self.alert.pk).state, "unknown")
+        self.assertEqual(AlertEvent.objects.count(), 1)

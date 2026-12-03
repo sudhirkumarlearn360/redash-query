@@ -203,6 +203,20 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
       {% if reviews %}<div class="muted" style="margin-top:8px">{% for r in reviews %}{{ r.created|timesince }} ago: <b>{{ r.action }}</b>{% if r.actor %} by {{ r.actor|who }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}<br>{% endfor %}</div>{% endif %}
     </div>
     {% endif %}
+    {% if obj and can_archive and not obj.archived_at %}
+    <div class="card" style="margin-top:12px" id="scheduleCard">
+      <h3><span>{% icon "clock" %}Schedule & alerts</span>{% if obj.schedule and obj.next_run_at %}<span class="muted">next run {{ obj.next_run_at|timeuntil }} from now</span>{% endif %}</h3>
+      {% if obj.schedule_error %}<div class="flash error">{{ obj.schedule_error }}</div>{% endif %}
+      <form method="post" action="{% url 'set_schedule' obj.pk %}" class="addboard" id="scheduleForm">{% csrf_token %}
+        <select name="schedule" id="schedSel" aria-label="Schedule">{% for k, label in schedules %}<option value="{{ k }}"{% if obj.schedule == k %} selected{% endif %}>{{ label }}</option>{% endfor %}</select>
+        <select name="day" id="schedDay" aria-label="Day"{% if obj.schedule != "weekly" %} hidden{% endif %}>{% for d in weekdays %}<option value="{{ forloop.counter0 }}"{% if obj.schedule_day == forloop.counter0 %} selected{% endif %}>{{ d }}</option>{% endfor %}</select>
+        <input type="time" name="time" id="schedTime" aria-label="Time" value="{{ obj.schedule_time|time:'H:i'|default:'08:00' }}"{% if obj.schedule != "daily" and obj.schedule != "weekly" %} hidden{% endif %}>
+        <button>Save schedule</button>
+      </form>
+      <div class="muted" style="margin-top:6px">Scheduled runs use the parameters' defaults. Dashboards then show the stored result instead of running the query for every viewer.
+        {% with n=obj.alerts.count %}<a href="{% url 'alerts' %}?query={{ obj.pk }}">{% icon "bell" %}{% if n %}{{ n }} alert{{ n|pluralize }} · add another{% else %}Add an alert{% endif %}</a>{% endwith %}</div>
+    </div>
+    {% endif %}
     {% if obj and editable %}
     <form method="post" action="{% url 'archive_query' obj.pk %}" data-confirm="Archive this query? It stops running{% with n=obj.widgets.count %}{% if n %} and its {{ n }} dashboard widget{{ n|pluralize }} show “archived”{% endif %}{% endwith %}. You can restore it any time from Queries > Archived." style="margin-top:8px">
       {% csrf_token %}<button class="ghost">{% icon "archive" %} Archive</button>
@@ -590,6 +604,10 @@ async function formatSql() {
   cm.operation(() => whole ? cm.setValue(d.sql) : cm.replaceSelection(d.sql));   // one undo step
 }
 if ($("formatBtn")) $("formatBtn").onclick = formatSql;
+if ($("schedSel")) $("schedSel").addEventListener("change", e => {
+  const v = e.target.value;
+  $("schedTime").hidden = !(v === "daily" || v === "weekly"); $("schedDay").hidden = v !== "weekly";
+});
 let SNIPPETS = [];
 function insertSnippet(s) { cm.replaceSelection(s.sql); cm.focus(); }
 function expandSnippet() {                                   // Tab after a snippet name inserts it

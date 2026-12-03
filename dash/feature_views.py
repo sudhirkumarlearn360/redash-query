@@ -12,7 +12,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from . import approvals, audit, dashboards, datasources, params, runner, versions
-from .models import Dashboard, DataSource, Query, QueryVersion, Snippet, location, split_location
+from .models import Alert, AlertEvent, Dashboard, DataSource, Query, QueryVersion, Snippet, location, split_location
 from .views import _is_analyst, _json_body, can_change
 
 
@@ -264,3 +264,128 @@ def search(request):
                 pass
     return JsonResponse(out)
 
+
+
+# ---------------------------------------------------------------- scheduled refresh
+@login_required
+@require_POST
+def set_schedule(request, pk):
+    from datetime import time as dtime
+    from django.contrib.auth.models import AnonymousUser
+    from . import scheduler
+    q = get_object_or_404(Query, pk=pk)
+    if not (_is_analyst(request.user) and can_change(request.user, q)) or q.archived_at:
+        return HttpResponseForbidden("Only the owner or an admin can schedule this query.")
+    kind = request.POST.get("schedule", "")
+    if kind not in dict(Query.SCHEDULES):
+        kind = ""
+    at = None
+    if kind in ("daily", "weekly"):
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", request.POST.get("time", "08:00").strip())
+        if not m or int(m.group(1)) > 23 or int(m.group(2)) > 59:
+            messages.error(request, "Pick a time like 08:30.")
+            return redirect("edit", q.pk)
+        at = dtime(int(m.group(1)), int(m.group(2)))
+    day = request.POST.get("day", "0")
+    day = int(day) if day.isdigit() and int(day) <= 6 else 0
+    if kind:
+        if params.found(q.sql) and params.bind_defaults(q) is None:
+            messages.error(request, "Give every parameter a default value first: scheduled runs use the defaults.")
+            return redirect("edit", q.pk)
+        verdict, health = approvals.gate(AnonymousUser(), q.sql, q.location, allow_override=False,
+                                         bound=params.bind_defaults(q))
+        if verdict == approvals.NEEDS_APPROVAL:
+            messages.error(request, f"Heavy query ({health['label']}): it can be scheduled once an approver approves it.")
+            return redirect("edit", q.pk)
+    q.schedule, q.schedule_time, q.schedule_day = kind, at, day if kind == "weekly" else None
+    q.next_run_at = scheduler.query_next(q) if kind else None
+    q.schedule_error = ""
+    q.save(update_fields=["schedule", "schedule_time", "schedule_day", "next_run_at", "schedule_error"])
+    if kind:
+        when = timezone.localtime(q.next_run_at).strftime("%a %d %b, %H:%M")
+        messages.success(request, f"Scheduled: {q.get_schedule_display().rstrip('…').rstrip(' at').rstrip(' on')}. "
+                                  f"Next run {when}. The scheduler service must be running.")
+    else:
+        messages.success(request, "Schedule turned off.")
+    return redirect("edit", q.pk)
+
+
+# ---------------------------------------------------------------- alerts
+class AlertForm(forms.ModelForm):
+    class Meta:
+        model = Alert
+        fields = ["name", "query", "column", "op", "value", "notify", "rearm_minutes", "emails", "slack_urls", "active"]
+        widgets = {"emails": forms.TextInput(attrs={"placeholder": "a@careers360.com, b@careers360.com"}),
+                   "slack_urls": forms.Textarea(attrs={"rows": 2, "placeholder": "https://hooks.slack.com/services/…"})}
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["query"].queryset = Query.objects.filter(archived_at__isnull=True).order_by("name")
+
+    def clean_emails(self):
+        try:
+            return ", ".join(alerts_mod().parse_emails(self.cleaned_data["emails"]))
+        except alerts_mod().AlertSetupError as e:
+            raise forms.ValidationError(str(e))
+
+    def clean_slack_urls(self):
+        try:
+            return "\n".join(alerts_mod().parse_slack(self.cleaned_data["slack_urls"]))
+        except alerts_mod().AlertSetupError as e:
+            raise forms.ValidationError(str(e))
+
+    def clean(self):
+        data = super().clean()
+        if not data.get("emails") and not data.get("slack_urls"):
+            raise forms.ValidationError("Add at least one email address or Slack webhook.")
+        if data.get("op") not in ("changed", "no_rows") and not (data.get("value") or "").strip():
+            self.add_error("value", "Enter the value to compare with.")
+        return data
+
+
+def alerts_mod():
+    from . import alerts
+    return alerts
+
+
+def _can_edit_alert(user, alert):
+    return user.is_staff or alert.owner_id == user.pk
+
+
+@login_required
+def alerts_page(request, pk=None):
+    if not _is_analyst(request.user):
+        return HttpResponseForbidden("Alerts are for Analysts.")
+    alert = get_object_or_404(Alert, pk=pk) if pk else None
+    if alert and not _can_edit_alert(request.user, alert):
+        return HttpResponseForbidden("Only its owner or an admin can change this alert.")
+    initial = {}
+    if not alert and request.GET.get("query", "").isdigit():
+        initial = {"query": int(request.GET["query"]), "name": ""}
+    form = AlertForm(request.POST or None, instance=alert, initial=initial)
+    if request.method == "POST":
+        action = request.POST.get("action", "save")
+        if alert and action == "delete":
+            audit.log("alert.delete", alert, changes={"deleted": {"name": alert.name, "query": alert.query_id}})
+            alert.delete()
+            messages.success(request, "Alert deleted. Its history is kept.")
+            return redirect("alerts")
+        if alert and action == "test":
+            sent = alerts_mod().send(alert, f"Test from Simple Dash: alert “{alert.name}” can reach you.")
+            ok = sent and all(v == "sent" for v in sent.values())
+            (messages.success if ok else messages.error)(
+                request, "Test message: " + ", ".join(f"{k} {v}" for k, v in sent.items()) if sent else "No recipients.")
+            return redirect("alert_edit", alert.pk)
+        if form.is_valid():
+            obj = form.save(commit=False)
+            if not obj.owner_id:
+                obj.owner = request.user
+            obj.save()
+            audit.log("alert.save", obj, changes={"query": obj.query_id, "condition": f"{obj.column} {obj.op} {obj.value}"})
+            note = "" if obj.query.schedule else " Note: its query has no schedule yet, so it isn't checked until you schedule it."
+            messages.success(request, f"Saved alert “{obj.name}”.{note}")
+            return redirect("alerts")
+    items = Alert.objects.select_related("query", "owner")
+    return render(request, "dash/alerts.html", {
+        "form": form, "alert": alert, "items": items,
+        "events": alert.events.all()[:20] if alert else AlertEvent.objects.select_related("alert")[:20]})

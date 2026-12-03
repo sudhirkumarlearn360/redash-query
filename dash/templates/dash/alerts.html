@@ -1,0 +1,67 @@
+{% extends "dash/base.html" %}
+{% block title %}Alerts{% endblock %}
+{% block head %}
+<style>
+.agrid{display:grid;grid-template-columns:1fr 400px;gap:16px;align-items:start}
+@media(max-width:1000px){.agrid{grid-template-columns:1fr}}
+.cond{display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px}
+.state-triggered{color:var(--bad);font-weight:700}.state-ok{color:var(--good);font-weight:600}.state-unknown{color:var(--muted)}
+</style>
+{% endblock %}
+{% block content %}
+<h2 style="margin:0 0 6px">{% icon "bell" %}Alerts</h2>
+<p class="muted" style="margin:0 0 12px">An alert checks the first row of a <b>scheduled</b> query after each run, and sends email / Slack when it
+  triggers and when it is back to normal.</p>
+<div class="agrid">
+  <div>
+    <div class="card">
+      <table class="list">
+        <thead><tr><th>Alert</th><th>Query</th><th>Condition</th><th>State</th><th>Last checked</th><th></th></tr></thead>
+        <tbody>
+        {% for a in items %}
+          <tr><td><b>{{ a.name }}</b>{% if not a.active %} <span class="muted">(off)</span>{% endif %}</td>
+            <td><a href="{% url 'edit' a.query_id %}">{{ a.query.name }}</a>{% if not a.query.schedule %}<div class="muted">not scheduled</div>{% endif %}</td>
+            <td>{{ a.column|default:"first column" }} {{ a.get_op_display }} {% if a.op != "changed" and a.op != "no_rows" %}{{ a.value }}{% endif %}</td>
+            <td class="nw state-{{ a.state }}">{{ a.get_state_display }}{% if a.last_value %} <span class="muted">({{ a.last_value }})</span>{% endif %}</td>
+            <td class="nw">{% if a.last_checked_at %}{{ a.last_checked_at|timesince }} ago{% else %}—{% endif %}</td>
+            <td class="nw"><a href="{% url 'alert_edit' a.pk %}">{% icon "pencil" %}Open</a></td></tr>
+        {% empty %}<tr><td colspan="6" class="muted">No alerts yet. Create one on the right.</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <h3><span>{% if alert %}History of “{{ alert.name }}”{% else %}Recent alert activity{% endif %}</span></h3>
+      <table class="list"><tbody>
+        {% for e in events %}<tr><td class="nw">{{ e.created|timesince }} ago</td><td class="nw state-{{ e.state }}">{{ e.state }}</td>
+          <td>{% if not alert %}<b>{{ e.alert_name }}</b> · {% endif %}{{ e.value }}{% if e.delivered %} <span class="muted">· {% for k, v in e.delivered.items %}{{ k }} {{ v }}{% if not forloop.last %}, {% endif %}{% endfor %}</span>{% endif %}</td></tr>
+        {% empty %}<tr><td class="muted">Nothing yet.</td></tr>{% endfor %}
+      </tbody></table>
+    </div>
+  </div>
+  <div class="card">
+    <h3><span>{% if alert %}Edit “{{ alert.name }}”{% else %}New alert{% endif %}</span></h3>
+    <form method="post">{% csrf_token %}
+      {{ form.non_field_errors }}
+      <label for="id_name">Name</label>{{ form.name.errors }}{{ form.name }}
+      <label for="id_query">Query</label>{{ form.query.errors }}{{ form.query }}
+      <label>When</label>
+      <div class="cond">
+        <div>{{ form.column.errors }}{{ form.column }}</div>
+        <div>{{ form.op }}</div>
+        <div>{{ form.value.errors }}{{ form.value }}</div>
+      </div>
+      <div class="muted" style="font-size:12px">Column of the first row (empty = the first column).</div>
+      <label for="id_notify">Notify</label>{{ form.notify }}
+      <label for="id_rearm_minutes">Remind again after (minutes, while still triggered)</label>{{ form.rearm_minutes }}
+      <label for="id_emails">Email</label>{{ form.emails.errors }}{{ form.emails }}
+      <label for="id_slack_urls">Slack webhooks</label>{{ form.slack_urls.errors }}{{ form.slack_urls }}
+      <label class="lim">{{ form.active }} Active</label>
+      <p></p>
+      <button name="action" value="save">{% icon "save" %} Save alert</button>
+      {% if alert %}<button name="action" value="test" class="btn2" formnovalidate>{% icon "send" %} Send a test</button>
+      <button name="action" value="delete" class="ghost" formnovalidate data-confirm="Delete this alert? Its history is kept.">{% icon "trash-2" %} Delete</button>
+      <a href="{% url 'alerts' %}">New alert</a>{% endif %}
+    </form>
+  </div>
+</div>
+{% endblock %}

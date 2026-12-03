@@ -263,6 +263,9 @@ def board_update(request, pk):
     if form.is_valid():
         form.save()
         board.tags.set(Tag.for_text(request.POST.get("tags", "")))
+        from . import scheduler
+        board.next_run_at = scheduler.board_next(board)          # auto-refresh also runs on the server
+        board.save(update_fields=["next_run_at"])
         messages.success(request, "Dashboard settings saved.")
     else:
         messages.error(request, "Couldn't save: " + "; ".join(e for errs in form.errors.values() for e in errs))
@@ -526,6 +529,8 @@ def edit(request, pk=None):
         "sources": datasources.options(),
         "tags_text": ", ".join(obj.tags.values_list("name", flat=True)) if obj else "",
         "can_archive": bool(obj and analyst and can_change(request.user, obj)),
+        "schedules": Query.SCHEDULES,
+        "weekdays": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"],
         "is_fav": bool(obj and obj.favorited_by.filter(pk=request.user.pk).exists()),
         "version": versions.latest(obj) if obj else None,
         "snippets_on": analyst,
@@ -688,6 +693,11 @@ def run_saved(request, pk):
     forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}:{values}", 1, 15)
     if not forced and (data := cache.get(key)) is not None:
         return JsonResponse(data)          # already ran (it passed the approval gate when it did)
+    if not forced and not q.blocked:       # scheduled: show the stored result, run nothing on view
+        from . import scheduler
+        max_age = scheduler.freshness(q)
+        if max_age and (data := scheduler.stored(q, bound[2], max_age)) is not None:
+            return JsonResponse(data)
     verdict, health = approvals.gate(request.user, q.sql, q.location, allow_override=False, bound=bound)
     if verdict == approvals.UNAVAILABLE:
         return _unavailable(health)
