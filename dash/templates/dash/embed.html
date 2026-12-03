@@ -1,0 +1,42 @@
+{% load static %}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
+<meta name="icons" content="{% static 'dash/icons.svg' %}">
+<title>{{ w.display_title }}</title>
+<script>try{const t=localStorage.getItem("sd-theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}</script>
+<script src="{% static 'vendor/chartjs-4.4.1/chart.umd.min.js' %}"></script>
+<link rel="stylesheet" href="{% static 'dash/app.css' %}">
+<style>body{background:var(--card)}.wrap{padding:10px 12px}.head{display:flex;justify-content:space-between;gap:8px;font-weight:600;margin-bottom:6px}
+.head a{font-weight:400;font-size:12px}</style>
+</head>
+<body>
+<div class="wrap">
+{% if need_login %}
+  <p class="muted" id="embedLogin">Sign in to Simple Dash to see this chart.
+    <a href="{{ site_url }}/login/?next=/signed-in/" target="_blank" rel="noopener">Sign in</a> (opens a new tab), then reload this page.</p>
+{% elif missing %}
+  <p class="muted">This chart isn't available to you.</p>
+{% elif blocked %}
+  <p class="muted">This chart isn't available right now (it is waiting for approval or archived).</p>
+{% else %}
+  <div class="head"><span>{{ w.display_title }}</span><a href="{{ site_url }}{% url 'board' w.dashboard_id %}" target="_blank" rel="noopener">Open in Simple Dash</a></div>
+  <div class="out" id="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}" data-group="{{ w.display_group }}"><span class="muted">Loading…</span></div>
+  {{ values|json_script:"embed-values" }}
+{% endif %}
+</div>
+<script src="{% static 'dash/app.js' %}"></script>
+<script>
+(() => {
+  const el = document.getElementById("out");
+  if (!el) return;
+  const vals = JSON.parse(JSON.parse(document.getElementById("embed-values").textContent) || "{}");
+  const qs = Object.keys(vals).length ? "?p=" + encodeURIComponent(JSON.stringify(vals)) : "";
+  fetch(el.dataset.url + qs).then(r => r.json()).then(d =>
+    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10, group: el.dataset.group}))
+    .catch(() => render(el, {error: "Couldn't load the chart."}));
+})();
+</script>
+</body>
+</html>

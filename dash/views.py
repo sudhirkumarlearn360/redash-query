@@ -92,7 +92,7 @@ def _int(value, default=None):
 class QueryForm(forms.ModelForm):
     class Meta:
         model = Query
-        fields = ["name", "data_source", "database", "sql", "params", "chart", "x_col", "y_col"]
+        fields = ["name", "data_source", "database", "sql", "params", "chart", "x_col", "y_col", "group_col"]
         widgets = {
             "sql": forms.Textarea(attrs={"rows": 10, "spellcheck": "false"}),
             "database": forms.HiddenInput(),
@@ -184,14 +184,27 @@ class DashboardForm(forms.ModelForm):
 class WidgetForm(forms.ModelForm):
     class Meta:
         model = Widget
-        fields = ["title", "chart", "x_col", "y_col", "width"]
+        fields = ["title", "chart", "x_col", "y_col", "group_col", "width"]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         q = self.instance.query
         self.fields["chart"].choices = [("", f"Query default ({q.get_chart_display()})")] + Query.CHARTS
-        for name, default in (("title", q.name), ("x_col", q.x_col), ("y_col", q.y_col)):
+        for name, default in (("title", q.name), ("x_col", q.x_col), ("y_col", q.y_col), ("group_col", q.group_col)):
             self.fields[name].widget.attrs["placeholder"] = default or "query default"
+
+
+class TextWidgetForm(forms.ModelForm):
+    class Meta:
+        model = Widget
+        fields = ["title", "text", "width"]
+        widgets = {"text": forms.Textarea(attrs={"rows": 6, "placeholder": "## Heading\nSome **notes** and a [link](https://…)"})}
+
+    def clean_text(self):
+        text = self.cleaned_data["text"]
+        if len(text) > 20000:
+            raise forms.ValidationError("Keep text boxes under 20,000 characters.")
+        return text
 
 
 # ---------------------------------------------------------------- dashboards
@@ -240,11 +253,16 @@ def board(request, pk):
     widgets = dashboards.widgets_for(request.user, board, editing)
     return render(request, "dash/board.html", {
         "board": board, "can_edit": can_edit, "editing": editing,
-        "widgets": [(w, ok, WidgetForm(instance=w, prefix=f"w{w.pk}") if editing else None) for w, ok in widgets],
+        "widgets": [(w, ok, ((TextWidgetForm if w.kind == "text" else WidgetForm)(instance=w, prefix=f"w{w.pk}")
+                             if editing else None)) for w, ok in widgets],
+        "filters": dashboards.filters_for(board, [w for w, ok in widgets]),
+        "filter_choices": dashboards.filter_choices([w for w, ok in widgets]) if editing else [],
         "form": DashboardForm(instance=board) if editing else None,
         "addable": dashboards.addable_queries(request.user) if editing else [],
         "widths": Widget.WIDTHS,
         "is_fav": board.favorited_by.filter(pk=request.user.pk).exists(),
+        "site_url": settings.SITE_URL, "embed_ok": bool(settings.EMBED_ALLOWED_ORIGINS),
+        "range_tokens": params.RANGE_TOKENS,
         "tags_text": ", ".join(board.tags.values_list("name", flat=True)),
     })
 
@@ -263,9 +281,10 @@ def board_update(request, pk):
     if form.is_valid():
         form.save()
         board.tags.set(Tag.for_text(request.POST.get("tags", "")))
+        board.filters = dashboards.clean_filters(request.POST, board)
         from . import scheduler
         board.next_run_at = scheduler.board_next(board)          # auto-refresh also runs on the server
-        board.save(update_fields=["next_run_at"])
+        board.save(update_fields=["next_run_at", "filters"])
         messages.success(request, "Dashboard settings saved.")
     else:
         messages.error(request, "Couldn't save: " + "; ".join(e for errs in form.errors.values() for e in errs))
@@ -305,11 +324,19 @@ def widget_add(request, pk):
     board = _board(request, pk, edit=True)
     if board is None:
         return HttpResponseForbidden("Only the owner can change this dashboard.")
-    query = Query.objects.filter(pk=_int(request.POST.get("query"), 0)).first()
+    width = _int(request.POST.get("width"), 3)
+    if request.POST.get("kind") == "text":
+        text = request.POST.get("text", "")[:20000]
+        if not text.strip():
+            messages.error(request, "Write something for the text box.")
+            return _back(board)
+        dashboards.add_text(board, text, request.POST.get("title", "")[:200], width if width in dict(Widget.WIDTHS) else 6)
+        messages.success(request, "Added a text box.")
+        return _back(board)
+    query = Query.objects.filter(pk=_int(request.POST.get("query"), 0), archived_at__isnull=True).first()
     if query is None:
         messages.error(request, "Pick a saved query.")
         return _back(board)
-    width = _int(request.POST.get("width"), 3)
     dashboards.add_widget(board, query, width if width in dict(Widget.WIDTHS) else 3)
     messages.success(request, f"Added “{query.name}”." + (" It is a heavy query: it shows results once an "
                                                          "approver approves it." if query.blocked else ""))
@@ -329,7 +356,8 @@ def widget_update(request, pk, wid):
     board, widget = _widget(request, pk, wid)
     if board is None:
         return HttpResponseForbidden("Only the owner can change this dashboard.")
-    form = WidgetForm(request.POST, instance=widget, prefix=f"w{widget.pk}")
+    form_class = TextWidgetForm if widget.kind == "text" else WidgetForm
+    form = form_class(request.POST, instance=widget, prefix=f"w{widget.pk}")
     if form.is_valid():
         form.save()
         board.save(update_fields=["updated"])

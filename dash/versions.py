@@ -4,7 +4,7 @@ import difflib
 from .audit import person_label
 from .models import QueryVersion
 
-FIELDS = ["name", "location", "sql", "params", "chart", "x_col", "y_col"]
+FIELDS = ["name", "location", "sql", "params", "chart", "x_col", "y_col"]   # (group_col is display-only)
 
 
 def snapshot(query):

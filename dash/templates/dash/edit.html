@@ -148,6 +148,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <div><label>Chart</label>{{ form.chart }}</div>
         <div><label>X / label column</label>{{ form.x_col }}</div>
         <div><label>Y / value column</label>{{ form.y_col }}</div>
+        <div><label for="id_group_col">Group by <span class="muted">(optional)</span></label>{{ form.group_col }}</div>
       </div>
       <p></p>
       <button type="button" id="run">{% icon "play" %}<span id="runLabel">Run</span></button>
@@ -478,9 +479,10 @@ function suggestColumns(d) {
 }
 
 function rerender() {
-  if (lastData && !lastData.error) render($("out"), lastData, $("id_chart").value, $("id_x_col").value, $("id_y_col").value);
+  if (lastData && !lastData.error) render($("out"), lastData, $("id_chart").value, $("id_x_col").value, $("id_y_col").value,
+                                         {group: $("id_group_col").value});
 }
-["id_chart", "id_x_col", "id_y_col"].forEach(id => $(id).addEventListener("change", rerender));
+["id_chart", "id_x_col", "id_y_col", "id_group_col"].forEach(id => $(id).addEventListener("change", rerender));
 
 const READONLY = {{ readonly|yesno:"true,false" }};
 // ---------------------------------------------------------------- parameters: {{ name }} in the SQL
@@ -663,7 +665,7 @@ function run(opts) {
         if (sum) sum.title = "Download every row of the query you last ran:\n" + target.text.slice(0, 300);
       } else { $("dlWrap").innerHTML = ""; }
       if (!d.error) suggestColumns(d);
-      render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
+      render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25, group: $("id_group_col").value,
         downloadHint: LIM.download.length ? `<li>Or use <b>${icon("download")}Download</b> (top right of this box) to get every row as CSV or Excel.</li>` : "",
         onLimit: limitBox ? () => { limitBox.checked = true; limitBox.dispatchEvent(new Event("change")); run(); } : null});
       const ms = Math.round(performance.now() - t0);
@@ -781,7 +783,7 @@ function runSaved() {
   fetch("{% if obj %}{% url 'run_saved' obj.pk %}{% endif %}" + qs).then(r => r.json())
     .then(d => {
       if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
-      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
+      lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25, group: $("id_group_col").value,
         downloadHint: LIM.download.length ? `<li>Or use <b>${icon("download")}Download</b> to get every row as CSV or Excel.</li>` : ""});
       if (!d.error || d.code === "too_large")
         downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% if obj %}{% url 'download_saved' obj.pk %}{% endif %}", {fmt, params: vals}, b));

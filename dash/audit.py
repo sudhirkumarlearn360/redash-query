@@ -101,7 +101,7 @@ def _label(obj):
         return person_label(obj)
     if name == "widget":
         try:
-            return f"{obj.dashboard.name} › {obj.title or obj.query.name}"
+            return f"{obj.dashboard.name} › {obj.title or (obj.query.name if obj.query_id else 'text')}"
         except Exception:             # parent already gone (cascade delete)
             return f"widget #{obj.pk}"
     return getattr(obj, "name", "") or f"{name} #{obj.pk}"
@@ -118,10 +118,11 @@ def _models():
                                     "allowed_databases", "active"]),
         get_user_model(): ("user", ["username", "email", "first_name", "last_name", "is_active", "is_staff",
                                     "is_superuser"]),
-        Query: ("query", ["name", "data_source_id", "database", "sql", "params", "chart", "x_col", "y_col",
+        Query: ("query", ["name", "data_source_id", "database", "sql", "params", "chart", "x_col", "y_col", "group_col",
                           "owner_id", "status", "approved_by_id", "schedule", "schedule_time", "schedule_day"]),
-        Dashboard: ("dashboard", ["name", "description", "owner_id", "published", "auto_refresh"]),
-        Widget: ("widget", ["dashboard_id", "query_id", "title", "chart", "x_col", "y_col", "width"]),
+        Dashboard: ("dashboard", ["name", "description", "owner_id", "published", "auto_refresh", "filters"]),
+        Widget: ("widget", ["dashboard_id", "kind", "query_id", "title", "text", "chart", "x_col", "y_col", "group_col",
+                            "width"]),
     }
 
 

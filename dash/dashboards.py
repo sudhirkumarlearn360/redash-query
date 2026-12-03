@@ -36,7 +36,7 @@ def editable(user):
 def widgets_for(user, board, editing):
     """[(widget, runnable)] in order. runnable=False: heavy query waiting for approval (as of
     its last health check; the server re-checks when the widget loads)."""
-    return [(w, not w.query.blocked and not w.query.archived_at)
+    return [(w, w.kind == "text" or (not w.query.blocked and not w.query.archived_at))
             for w in board.widgets.select_related("query", "query__owner")]
 
 
@@ -50,6 +50,45 @@ def add_widget(board, query, width=3):
     widget = Widget.objects.create(dashboard=board, query=query, width=width, position=pos)
     board.save(update_fields=["updated"])
     return widget
+
+
+def add_text(board, text, title="", width=6):
+    pos = (board.widgets.aggregate(m=Max("position"))["m"] or 0) + 1
+    widget = Widget.objects.create(dashboard=board, kind="text", text=text, title=title, width=width, position=pos)
+    board.save(update_fields=["updated"])
+    return widget
+
+
+# ---------------------------------------------------------------- dashboard filters
+def filter_choices(widgets):
+    """Every {{ parameter }} used by the dashboard's queries: [{name, spec, used_by: [titles]}]."""
+    from . import params
+    out = {}
+    for w in widgets:
+        if w.kind != "query" or not w.query_id:
+            continue
+        specs = {s["name"]: s for s in params.clean_specs(w.query.params, w.query.sql)}
+        for name, spec in specs.items():
+            entry = out.setdefault(name, {"name": name, "spec": spec, "used_by": []})
+            entry["used_by"].append(w.display_title)
+    return list(out.values())
+
+
+def filters_for(board, widgets):
+    """The filters shown at the top: [{name, label, spec, used_by}] (only names some widget still uses)."""
+    choices = {c["name"]: c for c in filter_choices(widgets)}
+    out = []
+    for f in board.filters or []:
+        c = choices.get(f.get("name"))
+        if c:
+            out.append({**c, "label": f.get("label") or c["spec"].get("label") or c["name"]})
+    return out
+
+
+def clean_filters(post, board):
+    """From the settings form: filter_<name>=on and filter_label_<name>=… for known parameter names."""
+    names = [c["name"] for c in filter_choices(list(board.widgets.select_related("query")))]
+    return [{"name": n, "label": post.get(f"filter_label_{n}", "")[:100]} for n in names if post.get(f"filter_{n}")]
 
 
 def reorder(board, ids):

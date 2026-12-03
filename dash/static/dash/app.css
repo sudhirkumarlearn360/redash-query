@@ -91,3 +91,5 @@ button.fav.on{color:#d99a00}button.fav.on .ic{fill:currentColor}
 .palitem .t{font-weight:600}.palitem .k{margin-left:auto;font-size:11.5px}
 .palitem.on,.palitem:hover{background:var(--bg)}
 .palempty{padding:10px}.palhint{grid-column:1/-1;font-size:11.5px;padding:0 4px}
+.delta{text-align:center;font-weight:600;color:var(--muted)}.delta.up{color:var(--good)}.delta.down{color:var(--bad)}
+.delta.down .ic{transform:rotate(90deg)}.delta.up .ic{transform:rotate(-90deg)}

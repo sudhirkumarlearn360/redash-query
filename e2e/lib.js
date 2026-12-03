@@ -17,6 +17,7 @@ const ENV = {
   APP_DB_FILE: path.join(ART, "e2e.sqlite3"), CACHE_DIR: path.join(ART, "cache"), REDIS_URL: "",
   APP_DB_NAME: "", APP_DB_USER: "", SITE_URL: BASE, HEALTH_WARN_ROWS: "1000000", HEALTH_DANGER_ROWS: "20000000",
   APPROVAL_LEVEL: "slow", DOWNLOAD_RATE_PER_HOUR: "1000", AI_DAILY_LIMIT: "50",
+  EMBED_ALLOWED_ORIGINS: `http://127.0.0.1:${PORT + 1}`,              // the embed suite's host page
 };
 
 const manage = (args, input) => execFileSync(PY, ["manage.py", ...args], {cwd: ROOT, env: ENV, input,

@@ -2979,3 +2979,87 @@ class AlertTests(TestCase):
         alerts.check_failed(self.q, "boom")
         self.assertEqual(Alert.objects.get(pk=self.alert.pk).state, "unknown")
         self.assertEqual(AlertEvent.objects.count(), 1)
+
+
+# ================================================================ charts, text widgets, dashboard filters, embeds
+from .models import Widget  # noqa: E402
+@override_settings(CACHES=LOCMEM)
+class DashboardPhase7Tests(TestCase):
+    def setUp(self):
+        self.ana = _person("ana@careers360.com", role="Analysts")
+        self.viewer = _person("vee@careers360.com", role="Viewers")
+        self.q = Query.objects.create(name="By city", owner=self.ana, sql="SELECT {{ city }}, {{ p.start }}, {{ p.end }}",
+                                      params=[{"name": "city", "type": "dropdown", "options": ["Delhi", "Pune"]},
+                                              {"name": "p", "type": "daterange", "default": "last_7_days"}],
+                                      chart="pivot", x_col="city", y_col="n", group_col="month")
+        self.board = Dashboard.objects.create(name="Ops", owner=self.ana, published=True)
+        from . import dashboards
+        dashboards.add_widget(self.board, self.q)
+        self.client.force_login(self.ana)
+
+    def test_markdown_is_sanitised(self):
+        from .markup import markdown_html
+        html = markdown_html("**hi** <script>x()</script> [bad](javascript:alert(1)) <img src=x onerror=alert(1)> [ok](https://a.b)")
+        self.assertIn("<strong>hi</strong>", html)
+        for bad in ("<script", "javascript:", "onerror", "<img"):
+            self.assertNotIn(bad, html)
+        self.assertIn('rel="noopener noreferrer"', html)
+
+    def test_text_widgets(self):
+        r = self.client.post(f"/dashboards/{self.board.pk}/widgets/add/", {"kind": "text", "title": "Notes",
+                                                                           "text": "## Read me\n<script>x</script>", "width": 6})
+        self.assertEqual(r.status_code, 302)
+        w = Widget.objects.get(kind="text")
+        page = self.client.get(f"/dashboards/{self.board.pk}/").content.decode()
+        self.assertIn("<h2>Read me</h2>", page)
+        self.assertNotIn("<script>x</script>", page)
+        self.client.post(f"/dashboards/{self.board.pk}/widgets/{w.pk}/", {f"w{w.pk}-title": "N2", f"w{w.pk}-text": "plain",
+                                                                         f"w{w.pk}-width": 3})
+        w.refresh_from_db()
+        self.assertEqual((w.title, w.text, w.width), ("N2", "plain", 3))
+        from . import scheduler
+        with patch.object(scheduler, "refresh_query") as rq, patch.object(scheduler, "connection"), \
+             patch.object(scheduler, "close_old_connections"):                 # (a worker thread's own connection)
+            scheduler._job("board", self.board.pk)                             # text boxes have nothing to run
+            rq.assert_called_once_with(self.q.pk, origin="dashboard")
+
+    def test_filters_from_parameters(self):
+        from . import dashboards
+        widgets = list(self.board.widgets.all())
+        self.assertEqual(sorted(c["name"] for c in dashboards.filter_choices(widgets)), ["city", "p"])
+        self.client.post(f"/dashboards/{self.board.pk}/settings/", {"name": "Ops", "description": "", "auto_refresh": 0,
+                                                                   "tags": "", "filter_city": "on",
+                                                                   "filter_label_city": "City", "filter_bogus": "on"})
+        self.board.refresh_from_db()
+        self.assertEqual(self.board.filters, [{"name": "city", "label": "City"}])
+        page = self.client.get(f"/dashboards/{self.board.pk}/").content.decode()
+        self.assertIn('id="filterBar"', page)
+        self.assertIn('<option>Pune</option>', page)
+        self.assertIn('data-params="city,p"', page)
+
+    def test_chart_settings_save(self):
+        self.q.refresh_from_db()
+        self.assertEqual((self.q.chart, self.q.group_col), ("pivot", "month"))
+        self.assertIn(("counter", "Counter (with change)"), Query.CHARTS)
+
+    @override_settings(EMBED_ALLOWED_ORIGINS=["https://intranet.careers360.com"])
+    def test_embed_framing_and_access(self):
+        w = Widget.objects.get(query=self.q)
+        r = self.client.get(f"/embed/w/{w.pk}/")
+        self.assertIn("frame-ancestors 'self' https://intranet.careers360.com", r["Content-Security-Policy"])
+        self.assertNotIn("X-Frame-Options", r)
+        self.assertContains(r, 'id="out"')
+        anon = self.client_class()
+        self.assertContains(anon.get(f"/embed/w/{w.pk}/"), 'id="embedLogin"')
+        draft = Dashboard.objects.create(name="Private", owner=self.ana)
+        from . import dashboards
+        hidden = dashboards.add_widget(draft, self.q)
+        self.client.force_login(self.viewer)
+        self.assertContains(self.client.get(f"/embed/w/{hidden.pk}/"), "isn't available to you")
+        self.assertEqual(self.client.get("/queries/")["X-Frame-Options"], "DENY")   # everything else: no framing
+
+    def test_embed_without_allowed_origins_cannot_be_framed(self):
+        w = Widget.objects.get(query=self.q)
+        r = self.client.get(f"/embed/w/{w.pk}/")
+        self.assertEqual(r["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", r["Content-Security-Policy"])

@@ -159,7 +159,7 @@ def _job(kind, pk):
             from .models import Dashboard
             board = Dashboard.objects.filter(pk=pk, archived_at__isnull=True).first()
             if board:
-                for qid in set(board.widgets.values_list("query_id", flat=True)):
+                for qid in set(board.widgets.filter(query__isnull=False).values_list("query_id", flat=True)):
                     refresh_query(qid, origin="dashboard")
     except Exception:                                     # noqa: BLE001 - one bad job never stops the scheduler
         log.exception("scheduled %s #%s failed", kind, pk)

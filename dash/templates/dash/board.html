@@ -4,6 +4,13 @@
 {% block title %}{{ board.name }}{% endblock %}
 {% block head %}
 <style>
+.filterbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:flex-end;margin-bottom:14px}
+.filterbar .p{display:flex;flex-direction:column;gap:3px}.filterbar input,.filterbar select{width:auto;min-width:150px}
+.filterbar .rng{display:flex;gap:4px}
+.fchoice{display:grid;grid-template-columns:auto 1fr;gap:4px 8px;align-items:center;margin-bottom:6px}.fchoice .muted{grid-column:1/-1;font-size:12px}
+.fnote{font-size:12px;margin-top:4px}
+.textw .md{font-size:14px;line-height:1.55}.textw .md :first-child{margin-top:0}.textw .md :last-child{margin-bottom:0}
+.textw .md table{width:auto}.textw .md code{background:var(--bg);padding:0 4px;border-radius:4px}
 .bhead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .bhead h2{margin:0;font-size:22px}.bhead .desc{color:var(--muted);margin-top:2px}
 .bhead .tools{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -78,6 +85,15 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       <div><button>Add widget</button></div>
     </form>
     <div class="hint muted" style="margin-top:6px">Not listed? <a href="{% url 'new' %}">Write a new query</a> and save it. You can also add a query from its editor with <b>Add to dashboard</b>.</div>
+    <details class="wset" style="margin-top:10px"><summary class="withic">{% icon "type" %} Add a text box</summary>
+      <form method="post" action="{% url 'widget_add' board.pk %}">{% csrf_token %}<input type="hidden" name="kind" value="text">
+        <label for="newTextTitle">Title <span class="muted">(optional)</span></label><input id="newTextTitle" name="title" maxlength="200">
+        <label for="newText">Text <span class="muted">(Markdown: ## heading, **bold**, - list, [link](https://…))</span></label>
+        <textarea id="newText" name="text" rows="4" required></textarea>
+        <label>Size</label><select name="width">{% for v, l in widths %}<option value="{{ v }}"{% if v == 6 %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
+        <div class="wact"><button>Add text box</button></div>
+      </form>
+    </details>
     {% else %}
     <p class="muted">You have no saved queries yet. <a href="{% url 'new' %}">Write one</a>, save it, then add it here.</p>
     {% endif %}
@@ -90,6 +106,12 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
       <label>Auto-refresh</label>{{ form.auto_refresh }}
       <label for="id_btags">Tags <span class="muted">(comma-separated)</span></label>
       <input id="id_btags" name="tags" value="{{ tags_text }}" maxlength="400" autocomplete="off">
+      <label>Filters at the top <span class="muted">(from the widgets' query parameters)</span></label>
+      {% for c in filter_choices %}
+        <div class="fchoice"><label class="lim"><input type="checkbox" name="filter_{{ c.name }}"{% for f in filters %}{% if f.name == c.name %} checked{% endif %}{% endfor %}> {{ c.name }}</label>
+          <input name="filter_label_{{ c.name }}" placeholder="Label (optional)" value="{% for f in board.filters %}{% if f.name == c.name %}{{ f.label }}{% endif %}{% endfor %}" aria-label="Label for {{ c.name }}">
+          <div class="muted">{{ c.spec.type }} · used by {{ c.used_by|join:", " }}</div></div>
+      {% empty %}<div class="muted">None yet: add {% verbatim %}{{ parameters }}{% endverbatim %} to a widget's query (e.g. a date range) to filter the whole dashboard.</div>{% endfor %}
       <div class="wact"><button>Save settings</button></div>
     </form>
     <form method="post" action="{% url 'archive_board' board.pk %}" class="wact" data-confirm="{% if board.archived_at %}Restore this dashboard?{% else %}Archive this dashboard? It disappears from the list; restore it any time from Dashboards > Archived.{% endif %}">{% csrf_token %}
@@ -101,41 +123,66 @@ a.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--ca
 {% endif %}
 
 <div class="board" id="board">
+{% if filters %}
+<form class="card filterbar" id="filterBar" aria-label="Dashboard filters">
+  {% for f in filters %}<div class="p" data-name="{{ f.name }}" data-type="{{ f.spec.type }}"><label for="fv-{{ f.name }}">{{ f.label }}</label>
+    {% if f.spec.type == "dropdown" %}<select id="fv-{{ f.name }}"><option value="">{% if f.spec.default %}default: {{ f.spec.default }}{% else %}— any —{% endif %}</option>{% for o in f.spec.options %}<option>{{ o }}</option>{% endfor %}</select>
+    {% elif f.spec.type == "daterange" %}<div class="rng"><select id="fv-{{ f.name }}" data-range><option value="">{% if f.spec.default %}default{% else %}— choose —{% endif %}</option>{% for k, l in range_tokens.items %}<option value="{{ k }}">{{ l }}</option>{% endfor %}<option value="custom">Custom…</option></select>
+      <input type="date" id="fv-{{ f.name }}-s" hidden aria-label="From"><input type="date" id="fv-{{ f.name }}-e" hidden aria-label="To"></div>
+    {% elif f.spec.type == "date" %}<input type="date" id="fv-{{ f.name }}">
+    {% elif f.spec.type == "number" %}<input type="number" step="any" id="fv-{{ f.name }}" placeholder="{{ f.spec.default|default:'' }}">
+    {% else %}<input id="fv-{{ f.name }}" placeholder="{{ f.spec.default|default:'' }}">{% endif %}
+  </div>{% endfor %}
+  <div class="p"><button>{% icon "filter" %} Apply</button></div>
+</form>
+{% endif %}
 {% for w, ok, wf in widgets %}
-  <div class="card widget w-{{ w.width }}{% if not ok %} pending{% endif %}" id="w{{ w.pk }}" data-id="{{ w.pk }}"{% if w.query.heavy %} data-heavy="1"{% endif %}>
+  <div class="card widget w-{{ w.width }}{% if not ok %} pending{% endif %}{% if w.kind == "text" %} textw{% endif %}" id="w{{ w.pk }}" data-id="{{ w.pk }}"{% if w.query.heavy %} data-heavy="1"{% endif %}>
+    {% if w.kind == "text" %}
+    {% if w.title or editing %}<h3><span>{% if editing %}<span class="handle" title="Drag to move">{% icon "grip-vertical" label="Drag to move" %}</span>{% endif %}{{ w.title }}</span></h3>{% endif %}
+    <div class="md">{{ w.html|safe }}</div>
+    {% else %}
     <h3>
       <span>{% if editing %}<span class="handle" title="Drag to move">{% icon "grip-vertical" label="Drag to move" %}</span>{% endif %}{{ w.display_title }}</span>
       <span class="tools muted">
         {% if ok %}<span class="age"></span> · <a href="#" class="refresh" title="Run again now" aria-label="Run again now">{% icon "refresh-cw" %}</a> · {% if can_download %}<span class="dlw" data-url="{% url 'download_saved' w.query_id %}"></span> · {% endif %}{% endif %}
         <a href="{% url 'edit' w.query_id %}" title="Open the query">query {% icon "external-link" %}</a>
+        {% if ok %} · <a href="#" class="embed" data-src="{{ site_url }}{% url 'embed_widget' w.pk %}" title="Embed this chart in another page" aria-label="Embed">{% icon "code-xml" %}</a>{% endif %}
       </span>
     </h3>
     {% if ok %}
-      <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}"><span class="muted">Loading…</span></div>
+      <div class="out" data-url="{% url 'run_saved' w.query_id %}" data-chart="{{ w.display_chart }}" data-x="{{ w.display_x }}" data-y="{{ w.display_y }}" data-group="{{ w.display_group }}" data-params="{{ w.query.param_names }}"><span class="muted">Loading…</span></div>
+      {% if editing and filters %}{% for f in filters %}{% if f.name not in w.query.param_name_list %}<div class="muted fnote">Doesn't use the “{{ f.label }}” filter.</div>{% endif %}{% endfor %}{% endif %}
     {% elif w.query.archived_at %}
       <div class="out empty">{% icon "archive" %}This query is archived, so the widget doesn't run.{% if editing %} Remove the widget, or restore the query.{% endif %}</div>
     {% else %}
       <div class="out empty">{% icon "hourglass" %}Heavy query ({{ w.query.health_label }}) — waiting for approval.<br>
         It shows results once an approver approves “{{ w.query.name }}”.{% if w.query.status == "pending" %} (Approval requested.){% endif %}</div>
     {% endif %}
+    {% endif %}
     {% if editing %}
     <details class="wset"{% if wf.errors %} open{% endif %}>
       <summary class="withic">{% icon "settings" %} Widget settings</summary>
       <form method="post" action="{% url 'widget_update' board.pk w.pk %}">{% csrf_token %}
+        {% if w.kind == "text" %}
+        <label>Title</label>{{ wf.title }}<label>Text (Markdown)</label>{{ wf.text }}<label>Size</label>{{ wf.width }}
+        {% else %}
         <div class="frow">
           <div><label>Title</label>{{ wf.title }}</div>
           <div><label>Chart</label>{{ wf.chart }}</div>
           <div><label>X / label</label>{{ wf.x_col }}</div>
           <div><label>Y / value</label>{{ wf.y_col }}</div>
+          <div><label>Group by</label>{{ wf.group_col }}</div>
           <div><label>Size</label>{{ wf.width }}</div>
         </div>
+        {% endif %}
         <div class="wact"><button>Save widget</button></div>
       </form>
     </details>
     <div class="wact">
       <button type="button" class="btn2 move" data-dir="-1" title="Move earlier" aria-label="Move earlier">{% icon "chevron-left" %}</button>
       <button type="button" class="btn2 move" data-dir="1" title="Move later" aria-label="Move later">{% icon "chevron-right" %}</button>
-      <form method="post" action="{% url 'widget_remove' board.pk w.pk %}" style="margin:0" data-confirm="Remove this widget? The query is kept.">{% csrf_token %}
+      <form method="post" action="{% url 'widget_remove' board.pk w.pk %}" style="margin:0" data-confirm="Remove this widget?{% if w.kind == 'query' %} The query is kept.{% endif %}">{% csrf_token %}
         <button class="btn2 danger">Remove</button>
       </form>
     </div>
@@ -158,6 +205,7 @@ function ago(iso) {
   return s < 60 ? "just now" : s < 3600 ? Math.round(s / 60) + " min ago" : Math.round(s / 3600) + " h ago";
 }
 const EDITING = {{ editing|yesno:"true,false" }};
+const EMBED_OK = {{ embed_ok|yesno:"true,false" }};
 // Missing X/Y columns: tell editors instead of silently charting other columns.
 function columnNote(el, d) {
   if (!EDITING || d.error || !d.columns) return;
@@ -166,14 +214,20 @@ function columnNote(el, d) {
 }
 function load(card, refresh) {
   const el = card.querySelector(".out[data-url]"), age = card.querySelector(".age");
-  if (!el) return Promise.resolve();
+  if (!el || !age) return Promise.resolve();
   age.textContent = "loading…";
-  return fetch(el.dataset.url + (refresh ? "?refresh=1" : "")).then(r => r.json().catch(() => ({error: "The server answered " + r.status + ". Try refreshing it."}))).then(d => {
+  const mine = (el.dataset.params || "").split(",").filter(Boolean);
+  const vals = Object.fromEntries(Object.entries(filterValues()).filter(([k]) => mine.includes(k)));
+  const qs = new URLSearchParams();
+  if (refresh) qs.set("refresh", "1");
+  if (Object.keys(vals).length) qs.set("p", JSON.stringify(vals));
+  el.dataset.values = JSON.stringify(vals);
+  return fetch(el.dataset.url + (qs.toString() ? "?" + qs : "")).then(r => r.json().catch(() => ({error: "The server answered " + r.status + ". Try refreshing it."}))).then(d => {
     if (d.needs_approval) {                      // became heavy since the page was built
       card.classList.add("pending");
       el.innerHTML = `<div class="empty">${icon("hourglass")}${esc(d.error)}</div>`; age.textContent = ""; return;
     }
-    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10,
+    render(el, d, el.dataset.chart, el.dataset.x, el.dataset.y, {pageSize: 10, group: el.dataset.group,
       downloadHint: LIM.download.length ? `<li>Use <b>${icon("download")}Download</b> on this widget to get every row.</li>` : ""});
     columnNote(el, d);
     age.textContent = d.fetched_at ? "updated " + ago(d.fetched_at) : "";
@@ -194,7 +248,64 @@ function enqueue(card, refresh) { return new Promise(resolve => { pending.push([
 function loadMany(list, refresh) { return Promise.all(list.map(c => enqueue(c, refresh))); }
 const cards = () => [...document.querySelectorAll(".widget")];
 const loaded = new WeakSet();
-document.querySelectorAll(".dlw").forEach(h => downloadMenu(h, (fmt, b) => downloadFile(h.dataset.url, {fmt}, b)));
+document.querySelectorAll(".dlw").forEach(h => downloadMenu(h, (fmt, b) => {
+  const out = h.closest(".widget").querySelector(".out[data-url]");
+  return downloadFile(h.dataset.url, {fmt, params: out && out.dataset.values ? JSON.parse(out.dataset.values) : {}}, b);
+}));
+// ---- dashboard filters: values live in the URL (?f=…) so a filtered view can be shared
+function filterValues() {
+  const bar = document.getElementById("filterBar"), out = {};
+  if (!bar) return out;
+  bar.querySelectorAll(".p[data-name]").forEach(p => {
+    const name = p.dataset.name, sel = p.querySelector("select[data-range]");
+    if (sel) {
+      const a = p.querySelector('[id$="-s"]'), b = p.querySelector('[id$="-e"]');
+      if (sel.value === "custom") { if (a.value && b.value) out[name] = {start: a.value, end: b.value}; }
+      else if (sel.value) out[name] = sel.value;
+    } else {
+      const f = p.querySelector("input, select");
+      if (f && f.value !== "") out[name] = f.value;
+    }
+  });
+  return out;
+}
+(() => {
+  const bar = document.getElementById("filterBar");
+  if (!bar) return;
+  let start = {};
+  try { start = JSON.parse(new URLSearchParams(location.search).get("f") || "{}"); } catch (e) {}
+  bar.querySelectorAll(".p[data-name]").forEach(p => {
+    const v = start[p.dataset.name], sel = p.querySelector("select[data-range]");
+    if (v === undefined) return;
+    if (sel) {
+      if (typeof v === "object") { sel.value = "custom"; p.querySelector('[id$="-s"]').value = v.start || ""; p.querySelector('[id$="-e"]').value = v.end || ""; }
+      else sel.value = v;
+      p.querySelectorAll('input[type=date]').forEach(i => { i.hidden = sel.value !== "custom"; });
+    } else { const f = p.querySelector("input, select"); if (f) f.value = v; }
+  });
+  bar.addEventListener("change", e => {
+    const sel = e.target.closest("select[data-range]");
+    if (sel) sel.parentElement.querySelectorAll("input[type=date]").forEach(i => { i.hidden = sel.value !== "custom"; });
+  });
+  bar.addEventListener("submit", e => {
+    e.preventDefault();
+    const v = filterValues(), url = new URL(location.href);
+    if (Object.keys(v).length) url.searchParams.set("f", JSON.stringify(v)); else url.searchParams.delete("f");
+    history.replaceState(null, "", url);
+    loadMany(cards().filter(c => c.querySelector(".out[data-url]")), false);
+  });
+})();
+// ---- embed: show the <iframe> code for a widget
+document.addEventListener("click", e => {
+  const a = e.target.closest("a.embed");
+  if (!a) return;
+  e.preventDefault();
+  const v = filterValues(), src = a.dataset.src + (Object.keys(v).length ? "?f=" + encodeURIComponent(JSON.stringify(v)) : "");
+  const code = `<iframe src="${src}" width="600" height="400" style="border:0" loading="lazy"></iframe>`;
+  (navigator.clipboard ? navigator.clipboard.writeText(code) : Promise.reject()).then(
+    () => toast("Embed code copied. Viewers must be signed in to Simple Dash" + (EMBED_OK ? "." : "; an admin must add the host site to EMBED_ALLOWED_ORIGINS.")),
+    () => prompt("Copy this embed code:", code));
+});
 // Widgets load when they scroll into view (300 px early), so long dashboards open fast.
 if ("IntersectionObserver" in window) {
   const io = new IntersectionObserver(entries => {

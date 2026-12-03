@@ -99,7 +99,9 @@ class DataSource(models.Model):
 
 
 class Query(models.Model):
-    CHARTS = [("table", "Table"), ("bar", "Bar"), ("line", "Line"), ("pie", "Pie"), ("number", "Number")]
+    CHARTS = [("table", "Table"), ("bar", "Bar"), ("stacked", "Stacked bar"), ("hbar", "Horizontal bar"),
+              ("line", "Line"), ("area", "Area"), ("scatter", "Scatter"), ("pie", "Pie"),
+              ("number", "Number"), ("counter", "Counter (with change)"), ("pivot", "Pivot table")]
     DRAFT, PENDING, APPROVED, REJECTED = "draft", "pending", "approved", "rejected"
     STATUSES = [(DRAFT, "Draft"), (PENDING, "Pending approval"), (APPROVED, "Approved"), (REJECTED, "Rejected")]
 
@@ -112,7 +114,10 @@ class Query(models.Model):
     params = models.JSONField(default=list, blank=True, help_text="Parameter definitions for {{ name }} in the SQL")
     chart = models.CharField(max_length=10, choices=CHARTS, default="table")
     x_col = models.CharField("X / label column", max_length=100, blank=True)
-    y_col = models.CharField("Y / value column", max_length=100, blank=True)
+    y_col = models.CharField("Y / value column", max_length=300, blank=True,
+                             help_text="One column, or several separated by commas (one series each)")
+    group_col = models.CharField("Group by column", max_length=100, blank=True,
+                                 help_text="Optional: one series per value (bar/line/area), or the pivot's columns")
     updated = models.DateTimeField(auto_now=True)
 
     status = models.CharField(max_length=10, choices=STATUSES, default=DRAFT, db_index=True)
@@ -151,6 +156,14 @@ class Query(models.Model):
 
     def __str__(self):
         return self.name
+
+    @property
+    def param_name_list(self):
+        return [p.get("name") for p in (self.params or []) if isinstance(p, dict)]
+
+    @property
+    def param_names(self):
+        return ",".join(self.param_name_list)
 
     @property
     def location(self):
@@ -308,6 +321,8 @@ class Dashboard(models.Model):
     tags = models.ManyToManyField(Tag, blank=True, related_name="dashboards")
     next_run_at = models.DateTimeField(null=True, blank=True, db_index=True,
                                        help_text="Auto-refresh also refreshes the widgets on the server")
+    filters = models.JSONField(default=list, blank=True,
+                               help_text="[{name, label}]: parameters shown as filters at the top")
     favorited_by = models.ManyToManyField(settings.AUTH_USER_MODEL, blank=True, related_name="favorite_dashboards")
     archived_at = models.DateTimeField(null=True, blank=True, db_index=True)
     archived_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
@@ -322,16 +337,20 @@ class Dashboard(models.Model):
 
 
 class Widget(models.Model):
-    """One saved query shown on a dashboard. Chart settings default to the query's own."""
+    """One saved query (or a text box) on a dashboard. Chart settings default to the query's own."""
 
     WIDTHS = [(2, "Small (⅓)"), (3, "Medium (½)"), (4, "Large (⅔)"), (6, "Full width")]
+    KINDS = [("query", "Query"), ("text", "Text")]
 
     dashboard = models.ForeignKey(Dashboard, on_delete=models.CASCADE, related_name="widgets")
-    query = models.ForeignKey(Query, on_delete=models.CASCADE, related_name="widgets")
+    kind = models.CharField(max_length=10, choices=KINDS, default="query")
+    query = models.ForeignKey(Query, null=True, blank=True, on_delete=models.CASCADE, related_name="widgets")
+    text = models.TextField(blank=True, help_text="Markdown (for text widgets)")
     title = models.CharField(max_length=200, blank=True, help_text="Blank: the query's name")
     chart = models.CharField(max_length=10, choices=Query.CHARTS, blank=True, help_text="Blank: the query's chart")
     x_col = models.CharField(max_length=100, blank=True)
-    y_col = models.CharField(max_length=100, blank=True)
+    y_col = models.CharField(max_length=300, blank=True)
+    group_col = models.CharField(max_length=100, blank=True)
     width = models.PositiveSmallIntegerField(choices=WIDTHS, default=3)
     position = models.PositiveIntegerField(default=0)
 
@@ -343,7 +362,7 @@ class Widget(models.Model):
 
     @property
     def display_title(self):
-        return self.title or self.query.name
+        return self.title or (self.query.name if self.query_id else "")
 
     @property
     def display_chart(self):
@@ -356,6 +375,16 @@ class Widget(models.Model):
     @property
     def display_y(self):
         return self.y_col or self.query.y_col
+
+    @property
+    def display_group(self):
+        return self.group_col or self.query.group_col
+
+    @property
+    def html(self):
+        """Text widget: Markdown -> safe HTML (no scripts, no event handlers)."""
+        from .markup import markdown_html
+        return markdown_html(self.text)
 
 
 class DownloadLog(AppendOnlyModel):

@@ -47,18 +47,20 @@ function setTheme(t) {
 }
 (() => {
   let t = "auto"; try { t = localStorage.getItem("sd-theme") || "auto"; } catch (e) {}
-  const b = document.getElementById("themeBtn");
-  b.innerHTML = themeLabel(t);
-  b.addEventListener("click", () => {
-    const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
-    setTheme(order[(order.indexOf(cur) + 1) % 3]);
-  });
+  const b = document.getElementById("themeBtn");              // not on every page (e.g. embeds)
+  if (b) {
+    b.innerHTML = themeLabel(t);
+    b.addEventListener("click", () => {
+      const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
+      setTheme(order[(order.indexOf(cur) + 1) % 3]);
+    });
+  }
   const mq = window.matchMedia && matchMedia("(prefers-color-scheme: dark)");   // OS switch in Auto
   if (mq && mq.addEventListener) mq.addEventListener("change", chartColors);
   chartColors();
 })();
 function esc(s){return String(s ?? "").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-const LIM = JSON.parse(document.getElementById("sd-limits").textContent);
+const LIM = JSON.parse((document.getElementById("sd-limits") || {}).textContent || '{"download": [], "limitRows": 1000, "hintRows": 10000}');
 const nf = n => Number(n).toLocaleString();
 const isNull = v => v === null || v === undefined;
 function cellHtml(v) { return isNull(v) ? '<span class="null">NULL</span>' : esc(v); }
@@ -204,6 +206,10 @@ function tooLarge(el, data, opts) {
     ${opts.downloadHint || ""}</ul></div>`;
   const b = el.querySelector(".tl-limit"); if (b) b.onclick = opts.onLimit;
 }
+// Chart types: table, bar, stacked, hbar, line, area, scatter, pie, number, counter, pivot.
+// y may list several columns ("a, b": one series each); opts.group splits into one series per value
+// (and gives the pivot table its columns).
+const CHART_TYPE = {bar: "bar", stacked: "bar", hbar: "bar", line: "line", area: "line", scatter: "scatter", pie: "pie"};
 function render(el, data, chart, x, y, opts){
   opts = opts || {};
   // free the old chart before drawing again (refreshes would otherwise keep every chart in memory)
@@ -213,30 +219,82 @@ function render(el, data, chart, x, y, opts){
   if (data.error){ el.innerHTML = '<div class="err">'+esc(data.error)+'</div>'; return; }
   const cols = data.columns || [], rows = data.rows || [];
   if (!cols.length) { el.innerHTML = '<div class="muted">Statement ran. It returned no rows.</div>'; return; }
-  const xi = Math.max(cols.indexOf(x),0), yi = cols.indexOf(y) >= 0 ? cols.indexOf(y) : (cols.length > 1 ? 1 : 0);
+  const xi = Math.max(cols.indexOf(x), 0);
+  let yis = String(y || "").split(",").map(s => cols.indexOf(s.trim())).filter(i => i >= 0);
+  if (!yis.length) yis = [cols.length > 1 ? 1 : 0];
+  const yi = yis[0], gi = opts.group ? cols.indexOf(opts.group) : -1;
   const notes = [];
   if (data.limited) notes.push(`Showing the first ${nf(LIM.limitRows)} rows because “Limit” is on. Untick it to get every row.`);
   if (rows.length > LIM.hintRows) notes.push(`Large result: ${nf(rows.length)} rows, shown page by page.`);
+  if (opts.group && gi < 0) notes.push(`Group by column “${opts.group}” isn't in the result.`);
   const yNumeric = rows.some(r => !isNaN(asNum(r[yi])));
-  if (chart !== "table" && chart !== "number" && rows.length && !yNumeric) {
+  if (!["table", "number", "counter"].includes(chart) && rows.length && !yNumeric) {
     notes.push(`“${cols[yi]}” has no numbers to chart, so a table is shown. Pick a numeric Y column.`);
     chart = "table";
   }
-  if (["bar", "line", "pie"].includes(chart) && rows.length > 5000) notes.push(`Charting ${nf(rows.length)} points is hard to read. Aggregate with GROUP BY.`);
+  if (CHART_TYPE[chart] && chart !== "pie" && rows.length > 5000) notes.push(`Charting ${nf(rows.length)} points is hard to read. Aggregate with GROUP BY.`);
   if (chart === "pie" && rows.length > 50) notes.push(`${nf(rows.length)} slices in a pie is hard to read. Group the small ones together.`);
   if (notes.length) el.insertAdjacentHTML("beforeend", '<div class="notes">' + notes.map(n => '<div class="muted">' + icon("info") + esc(n) + '</div>').join("") + '</div>');
-  if (chart === "number"){ el.insertAdjacentHTML("beforeend", '<div class="num">'+(rows[0] ? cellHtml(rows[0][yi]) : "—")+'</div>'); }
-  else if (chart === "table" || !rows.length){
-    const box = document.createElement("div"); el.appendChild(box); renderTable(box, {columns: cols, rows}, opts);
-  } else {
-    const c = document.createElement("canvas"); el.appendChild(c);
-    // colours are functions, so a theme switch re-reads them on chart.update()
-    const muted = () => cssVar("--muted"), line = () => cssVar("--border"), axis = {ticks: {color: muted}, grid: {color: line}, border: {color: line}};
-    new Chart(c, {type: chart, data: {labels: rows.map(r=>r[xi]),
-      datasets: [{label: cols[yi], data: rows.map(r=>asNum(r[yi])), ...(chart === "pie" ? {borderColor: () => cssVar("--card")} : {})}]},
-      options: {responsive: true, scales: chart === "pie" ? {} : {x: axis, y: axis},
-                plugins: {legend: {display: chart === "pie", labels: {color: muted}}}}});
+  if (chart === "number") { el.insertAdjacentHTML("beforeend", '<div class="num">'+(rows[0] ? cellHtml(rows[0][yi]) : "—")+'</div>'); return; }
+  if (chart === "counter") return counter(el, rows, yi, cols);
+  if (chart === "pivot") return pivot(el, cols, rows, xi, gi, yi, opts);
+  if (chart === "table" || !rows.length || !CHART_TYPE[chart]) {
+    const box = document.createElement("div"); el.appendChild(box); renderTable(box, {columns: cols, rows}, opts); return;
   }
+  const c = document.createElement("canvas"); el.appendChild(c);
+  // colours are functions, so a theme switch re-reads them on chart.update()
+  const muted = () => cssVar("--muted"), line = () => cssVar("--border"), axis = {ticks: {color: muted}, grid: {color: line}, border: {color: line}};
+  let labels, datasets;
+  if (chart === "scatter") {
+    const groups = gi >= 0 ? [...new Set(rows.map(r => String(r[gi])))] : [null];
+    datasets = groups.flatMap(g => yis.map(yy => ({label: g !== null ? g : cols[yy],
+      data: rows.filter(r => g === null || String(r[gi]) === g).map(r => ({x: asNum(r[xi]), y: asNum(r[yy])}))})));
+  } else if (gi >= 0 && chart !== "pie") {
+    labels = [...new Set(rows.map(r => r[xi]))];
+    const at = new Map(labels.map((l, i) => [l, i]));
+    const groups = [...new Set(rows.map(r => String(r[gi])))];
+    datasets = groups.map(g => {
+      const vals = labels.map(() => null);
+      rows.forEach(r => { if (String(r[gi]) === g) { const i = at.get(r[xi]), v = asNum(r[yi]); if (!isNaN(v)) vals[i] = (vals[i] || 0) + v; } });
+      return {label: g, data: vals};
+    });
+  } else {
+    labels = rows.map(r => r[xi]);
+    datasets = (chart === "pie" ? [yi] : yis).map(yy => ({label: cols[yy], data: rows.map(r => asNum(r[yy]))}));
+  }
+  if (chart === "area") datasets.forEach(d => { d.fill = true; });
+  if (chart === "pie") datasets.forEach(d => { d.borderColor = () => cssVar("--card"); });
+  const stacked = chart === "stacked", horizontal = chart === "hbar";
+  new Chart(c, {type: CHART_TYPE[chart], data: {labels, datasets},
+    options: {responsive: true, indexAxis: horizontal ? "y" : "x",
+              scales: chart === "pie" ? {} : {x: {...axis, stacked}, y: {...axis, stacked}},
+              plugins: {legend: {display: chart === "pie" || datasets.length > 1, labels: {color: muted}}}}});
+}
+// Counter: the first row's value, and the change from the second row (e.g. this week vs last).
+function counter(el, rows, yi, cols) {
+  const now = rows[0] ? rows[0][yi] : null, prev = rows[1] ? rows[1][yi] : null;
+  const a = asNum(now), b = asNum(prev);
+  let delta = "";
+  if (!isNaN(a) && !isNaN(b) && rows.length > 1) {
+    const diff = a - b, pct = b ? diff / Math.abs(b) * 100 : null;
+    delta = `<div class="delta ${diff > 0 ? "up" : diff < 0 ? "down" : ""}">${icon("chevron-right")}` +
+      `${diff > 0 ? "+" : ""}${nf(Math.round(diff * 100) / 100)}${pct !== null ? ` (${diff > 0 ? "+" : ""}${pct.toFixed(1)}%)` : ""} vs previous</div>`;
+  }
+  el.insertAdjacentHTML("beforeend", `<div class="num">${isNull(now) ? "—" : cellHtml(now)}</div>${delta}` +
+    `<div class="muted" style="text-align:center">${esc(cols[yi] || "")}</div>`);
+}
+// Pivot table: rows = X values, columns = Group by values, cells = sum of Y (with totals).
+function pivot(el, cols, rows, xi, gi, yi, opts) {
+  const rowKeys = [...new Set(rows.map(r => r[xi]))], colKeys = gi >= 0 ? [...new Set(rows.map(r => r[gi]))] : [cols[yi]];
+  const cell = new Map(), add = (k, v) => cell.set(k, (cell.get(k) || 0) + v);
+  rows.forEach(r => { const v = asNum(r[yi]); if (isNaN(v)) return; const c = gi >= 0 ? r[gi] : cols[yi];
+    add(JSON.stringify([r[xi], c]), v); add(JSON.stringify([r[xi], "__t"]), v); add(JSON.stringify(["__t", c]), v); add('["__t","__t"]', v); });
+  const fmt = v => v === undefined ? "" : nf(Math.round(v * 100) / 100);
+  const tableRows = rowKeys.map(k => [k, ...colKeys.map(c => fmt(cell.get(JSON.stringify([k, c])))),
+                                     fmt(cell.get(JSON.stringify([k, "__t"])))]);
+  tableRows.push(["Total", ...colKeys.map(c => fmt(cell.get(JSON.stringify(["__t", c])))), fmt(cell.get('["__t","__t"]'))]);
+  const box = document.createElement("div"); el.appendChild(box);
+  renderTable(box, {columns: [cols[xi], ...colKeys.map(String), "Total"], rows: tableRows}, opts);
 }
 
 // ---- confirmations, busy buttons, keyboard access (every page)

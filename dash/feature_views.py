@@ -389,3 +389,29 @@ def alerts_page(request, pk=None):
     return render(request, "dash/alerts.html", {
         "form": form, "alert": alert, "items": items,
         "events": alert.events.all()[:20] if alert else AlertEvent.objects.select_related("alert")[:20]})
+
+
+# ---------------------------------------------------------------- embed one widget in another page
+def embed_widget(request, wid):
+    """Just one chart, for an <iframe> on another site listed in EMBED_ALLOWED_ORIGINS. Viewers must be
+    signed in to Simple Dash (session cookie; works for pages on the same site, e.g. *.careers360.com).
+    Normal permissions apply: the dashboard must be visible to them; heavy unapproved queries don't run."""
+    import json
+    from django.conf import settings
+    from .models import Widget
+    w = get_object_or_404(Widget.objects.select_related("query", "dashboard"), pk=wid, kind="query")
+    ctx = {"w": w, "need_login": not request.user.is_authenticated, "site_url": settings.SITE_URL}
+    if request.user.is_authenticated:
+        if not dashboards.visible(request.user).filter(pk=w.dashboard_id, archived_at__isnull=True).exists():
+            ctx["missing"] = True
+        try:
+            values = json.loads(request.GET.get("f") or "{}")
+        except ValueError:
+            values = {}
+        names = set(w.query.param_name_list)
+        ctx["values"] = json.dumps({k: v for k, v in values.items() if k in names} if isinstance(values, dict) else {})
+        ctx["blocked"] = w.query.blocked or bool(w.query.archived_at)
+    resp = render(request, "dash/embed.html", ctx)
+    resp.embed_allowed = True
+    resp.xframe_options_exempt = bool(settings.EMBED_ALLOWED_ORIGINS)     # otherwise stays DENY
+    return resp

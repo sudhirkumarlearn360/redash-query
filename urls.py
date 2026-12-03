@@ -42,6 +42,7 @@ urlpatterns = [
     path("query/<int:pk>/versions/<int:number>/restore/", feature_views.restore_version, name="restore_version"),
     path("dashboards/<int:pk>/archive/", feature_views.archive_board, name="archive_board"),
     path("query/<int:pk>/schedule/", feature_views.set_schedule, name="set_schedule"),
+    path("embed/w/<int:wid>/", feature_views.embed_widget, name="embed_widget"),
     path("alerts/", feature_views.alerts_page, name="alerts"),
     path("alerts/<int:pk>/", feature_views.alerts_page, name="alert_edit"),
     path("snippets/", feature_views.snippets_page, name="snippets"),
