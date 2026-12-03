@@ -345,7 +345,9 @@ class PersonAdmin(admin.ModelAdmin):
     @admin.display(description="Role", ordering="-is_superuser")
     def role_badge(self, obj):
         role = roles.role_of(obj)
-        return format_html("<b>★ Owner</b>") if role == roles.OWNER else roles.label(role)
+        return format_html('<b><svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" '
+                           'style="vertical-align:-1px;margin-right:3px"><path d="M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 '
+                           '5.8 21l1.2-6.8-5-4.9 6.9-1z"/></svg>Owner</b>') if role == roles.OWNER else roles.label(role)
 
     @admin.display(description="Role")
     def role_label(self, obj):

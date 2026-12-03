@@ -5,6 +5,6 @@
   <h3 style="justify-content:center"><span>Please reload the page</span></h3>
   <p id="csrfNote">This page was opened before you signed in again (or in another tab), so it couldn't be sent safely.
     Go back, reload the page, and try again.</p>
-  <p><a href="javascript:history.back()">← Back</a> · <a href="{% url 'dashboards' %}">Dashboards</a></p>
+  <p><a href="javascript:history.back()">{% icon "arrow-left" %}Back</a> · <a href="{% url 'dashboards' %}">Dashboards</a></p>
 </div>
 {% endblock %}

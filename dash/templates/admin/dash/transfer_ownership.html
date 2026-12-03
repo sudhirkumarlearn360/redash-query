@@ -3,7 +3,7 @@
 <div id="content-main">
   {% if problem %}
     <p class="errornote">{{ problem }}</p>
-    <p><a href="../">← Back to people</a></p>
+    <p><a href="../">Back to people</a></p>
   {% else %}
     <p>Make <b>{{ target|who }}</b> ({{ target.email|default:target.username }}) the <b>Owner</b> of Simple Dash?</p>
     <ul>

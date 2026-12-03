@@ -1,7 +1,7 @@
 {% if page.paginator.num_pages > 1 %}
 <div class="pager">
-  {% if page.has_previous %}<a href="?scope={{ scope }}&q={{ search|urlencode }}&status={{ status }}&page={{ page.previous_page_number }}">← {{ prev_label|default:"Newer" }}</a>{% endif %}
+  {% if page.has_previous %}<a href="?scope={{ scope }}&q={{ search|urlencode }}&status={{ status }}&page={{ page.previous_page_number }}">{% icon "chevron-left" %}{{ prev_label|default:"Newer" }}</a>{% endif %}
   <span class="muted">Page {{ page.number }} of {{ page.paginator.num_pages }}</span>
-  {% if page.has_next %}<a href="?scope={{ scope }}&q={{ search|urlencode }}&status={{ status }}&page={{ page.next_page_number }}">{{ next_label|default:"Older" }} →</a>{% endif %}
+  {% if page.has_next %}<a href="?scope={{ scope }}&q={{ search|urlencode }}&status={{ status }}&page={{ page.next_page_number }}">{{ next_label|default:"Older" }} {% icon "chevron-right" %}</a>{% endif %}
 </div>
 {% endif %}

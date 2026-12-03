@@ -17,7 +17,7 @@
           {% if r.query %}<a href="{% url 'edit' r.query.pk %}" class="muted">{{ r.query.name }}</a>{% endif %}
           <div class="sql" title="Click to expand">{{ r.sql }}</div>
         </td>
-        <td class="nw">{% if r.override %}<span class="st st-needs" title="An approver ran this heavy query without approval">override</span> {% endif %}{% if r.ok %}<span class="ok">✓ {{ r.rows }} rows</span>{% else %}<span class="bad" title="{{ r.error }}">✗ {{ r.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw">{% if r.override %}<span class="st st-needs" title="An approver ran this heavy query without approval">override</span> {% endif %}{% if r.ok %}<span class="ok">{% icon "check" %}{{ r.rows }} rows</span>{% else %}<span class="bad" title="{{ r.error }}">{% icon "x" %}{{ r.error|truncatechars:60 }}</span>{% endif %}</td>
         <td class="nw">{{ r.duration_ms }} ms</td>
         <td class="nw"><a href="{% url 'new' %}?sql={{ r.sql|urlencode }}&db={{ r.database|urlencode }}">Open in editor</a></td>
       </tr>
@@ -30,5 +30,5 @@
 </div>
 {% endblock %}
 {% block js %}
-<script>document.querySelectorAll(".sql").forEach(el => el.onclick = () => el.classList.toggle("open"));</script>
+
 {% endblock %}

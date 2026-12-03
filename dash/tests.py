@@ -1892,7 +1892,7 @@ class AdminSSOTests(TestCase):
         page = self.client.get("/admin/auth/user/").content.decode()
         self.assertIn("ravi@careers360.in", page)
         self.assertIn("Viewer", page)
-        self.assertIn("★ Owner", page)
+        self.assertIn("Owner</b>", page)
         self.assertNotIn('value="delete_selected"', page)
         self.assertEqual(self.client.get(f"/admin/auth/user/{self.admin.pk}/delete/").status_code, 403)
 

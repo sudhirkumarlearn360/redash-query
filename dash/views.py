@@ -575,7 +575,7 @@ def run_saved(request, pk):
     q = get_object_or_404(Query, pk=pk)
     # The approval state is part of the key: a revoke (or new approval) never reuses an old result.
     key = f"sd:result:{q.pk}:{q.fingerprint}:{q.status}:{(q.approved_hash or '-')[:12]}"
-    # ↻ re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
+    # A manual refresh re-runs the query, but at most once per 15 s per query (many viewers clicking = one run)
     forced = request.GET.get("refresh") == "1" and cache.add(f"sd:refresh-lock:{q.pk}", 1, 15)
     if not forced and (data := cache.get(key)) is not None:
         return JsonResponse(data)          # already ran (it passed the approval gate when it did)

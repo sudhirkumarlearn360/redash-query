@@ -222,7 +222,7 @@ def analyze(sql, database=None, limit=False, guard=True):
     Cached per SQL+database fingerprint, schema version and limit flag."""
     fp = fingerprint(database, sql)
     try:
-        ver = runner.schema_version(database) if database else "-"   # new index / ↻ -> fresh check
+        ver = runner.schema_version(database) if database else "-"   # new index / manual refresh -> fresh check
     except runner.QueryError:
         ver = "-"                       # MySQL unreachable: _analyze() reports it as "Can't check"
     # The verdict depends on the .env thresholds too: changing them must not reuse old verdicts.

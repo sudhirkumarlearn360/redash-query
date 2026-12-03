@@ -23,7 +23,14 @@ document.addEventListener("submit", e => {
   };
 })();
 // ---- theme: Auto (OS) -> Light -> Dark
-const THEMES = {auto: "🌓 Auto", light: "☀️ Light", dark: "🌙 Dark"};
+// Lucide line icon from the sprite (same markup as the {% icon %} template tag).
+const ICON_SPRITE = (document.querySelector("meta[name=icons]") || {}).content || "";
+function icon(name, label) {
+  const a = label ? `role="img" aria-label="${String(label).replace(/"/g, "&quot;")}"` : 'aria-hidden="true"';
+  return `<svg class="ic" ${a} focusable="false"><use href="${ICON_SPRITE}#i-${name}"></use></svg>`;
+}
+const THEMES = {auto: ["monitor", "Auto"], light: ["sun", "Light"], dark: ["moon", "Dark"]};
+const themeLabel = t => { const [i, text] = THEMES[t] || THEMES.auto; return icon(i) + `<span>${text}</span>`; };
 const cssVar = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 function chartColors() {
   if (!window.Chart) return;
@@ -35,13 +42,13 @@ function setTheme(t) {
   if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
   else { delete document.documentElement.dataset.theme; t = "auto"; }
   try { localStorage.setItem("sd-theme", t); } catch (e) {}
-  const b = document.getElementById("themeBtn"); if (b) b.textContent = THEMES[t];
+  const b = document.getElementById("themeBtn"); if (b) b.innerHTML = themeLabel(t);
   chartColors();
 }
 (() => {
   let t = "auto"; try { t = localStorage.getItem("sd-theme") || "auto"; } catch (e) {}
   const b = document.getElementById("themeBtn");
-  b.textContent = THEMES[t] || THEMES.auto;
+  b.innerHTML = themeLabel(t);
   b.addEventListener("click", () => {
     const order = ["auto", "light", "dark"], cur = document.documentElement.dataset.theme || "auto";
     setTheme(order[(order.indexOf(cur) + 1) % 3]);
@@ -97,7 +104,7 @@ function renderTable(box, data, opts) {
     st.page = Math.max(0, Math.min(st.page, last));
     const start = st.page * st.size, end = Math.min(start + st.size, total);
     let h = '<div class="tbl-wrap"><table class="result"><thead><tr>' + cols.map((c, i) =>
-      `<th data-c="${i}" class="sort${i === st.col ? (st.dir > 0 ? " asc" : " desc") : ""}" title="Sort by ${esc(c)}">${esc(c)}</th>`
+      `<th data-c="${i}" tabindex="0" aria-sort="${i === st.col ? (st.dir > 0 ? "ascending" : "descending") : "none"}" class="sort${i === st.col ? (st.dir > 0 ? " asc" : " desc") : ""}" title="Sort by ${esc(c)}">${esc(c)}</th>`
     ).join("") + "</tr></thead><tbody>";
     for (let k = start; k < end; k++) h += "<tr>" + rows[order[k]].map(v => "<td>" + cellHtml(v) + "</td>").join("") + "</tr>";
     h += "</tbody></table></div>";
@@ -117,10 +124,17 @@ function renderTable(box, data, opts) {
     if (th) {
       const c = +th.dataset.c;
       if (st.col !== c) { st.col = c; st.dir = 1; } else if (st.dir === 1) st.dir = -1; else st.col = -1;
-      sortNow(); st.page = 0; draw(); return;
+      const hadFocus = document.activeElement === th;
+      sortNow(); st.page = 0; draw();
+      if (hadFocus) { const again = box.querySelector(`th[data-c="${c}"]`); if (again) again.focus(); }   // keyboard users stay put
+      return;
     }
     const b = e.target.closest("button[data-p]");
     if (b && !b.disabled) { st.page = +b.dataset.p; draw(); }
+  });
+  box.addEventListener("keydown", e => {            // sort with the keyboard too
+    const th = e.target.closest("th[data-c]");
+    if (th && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); th.click(); }
   });
   box.addEventListener("change", e => {
     if (!e.target.classList.contains("psize")) return;
@@ -169,10 +183,10 @@ async function downloadFile(url, body, btn) {
     if (btn) { btn.disabled = false; btn.textContent = label; }
   }
 }
-// ⬇ Download menu. onPick(fmt, button) does the request. Empty when the user can't download.
+// Download menu. onPick(fmt, button) does the request. Empty when the user can't download.
 function downloadMenu(holder, onPick) {
   if (!holder || !LIM.download.length) return;
-  holder.innerHTML = '<details class="dl"><summary title="Download every row">⬇ Download</summary><div class="dl-menu">' +
+  holder.innerHTML = '<details class="dl"><summary class="withic" title="Download every row">' + icon("download") + ' Download</summary><div class="dl-menu">' +
     LIM.download.map(([k, label]) => `<button type="button" data-fmt="${k}">${esc(label)}</button>`).join("") + "</div></details>";
   holder.onclick = e => {
     const b = e.target.closest("button[data-fmt]"); if (!b) return;
@@ -210,7 +224,7 @@ function render(el, data, chart, x, y, opts){
   }
   if (["bar", "line", "pie"].includes(chart) && rows.length > 5000) notes.push(`Charting ${nf(rows.length)} points is hard to read. Aggregate with GROUP BY.`);
   if (chart === "pie" && rows.length > 50) notes.push(`${nf(rows.length)} slices in a pie is hard to read. Group the small ones together.`);
-  if (notes.length) el.insertAdjacentHTML("beforeend", '<div class="notes">' + notes.map(n => '<div class="muted">ℹ️ ' + esc(n) + '</div>').join("") + '</div>');
+  if (notes.length) el.insertAdjacentHTML("beforeend", '<div class="notes">' + notes.map(n => '<div class="muted">' + icon("info") + esc(n) + '</div>').join("") + '</div>');
   if (chart === "number"){ el.insertAdjacentHTML("beforeend", '<div class="num">'+(rows[0] ? cellHtml(rows[0][yi]) : "—")+'</div>'); }
   else if (chart === "table" || !rows.length){
     const box = document.createElement("div"); el.appendChild(box); renderTable(box, {columns: cols, rows}, opts);
@@ -224,3 +238,21 @@ function render(el, data, chart, x, y, opts){
                 plugins: {legend: {display: chart === "pie", labels: {color: muted}}}}});
   }
 }
+
+// ---- confirmations, busy buttons, keyboard access (every page)
+// <form data-confirm="…"> or <button data-confirm="…">: ask first. Then the clicked button shows it is
+// working and can't be pressed twice (re-enabled if the page is shown again from the back button).
+document.addEventListener("submit", e => {
+  const b = e.submitter, msg = (b && b.dataset.confirm) || e.target.dataset.confirm;
+  if (msg && !confirm(msg)) { e.preventDefault(); e.stopImmediatePropagation(); return; }
+  const btn = b || e.target.querySelector("button:not([type=button])");
+  if (btn && !("noBusy" in e.target.dataset)) setTimeout(() => { btn.disabled = true; btn.classList.add("busy"); }, 0);
+});
+window.addEventListener("pageshow", () => document.querySelectorAll("button.busy").forEach(b => { b.disabled = false; b.classList.remove("busy"); }));
+// Long SQL in lists: click (or Enter) to expand.
+document.querySelectorAll(".sql:not(.open)").forEach(el => {
+  el.tabIndex = 0; el.setAttribute("role", "button"); el.setAttribute("aria-expanded", "false");
+  const toggle = () => el.setAttribute("aria-expanded", String(el.classList.toggle("open")));
+  el.addEventListener("click", toggle);
+  el.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); toggle(); } });
+});

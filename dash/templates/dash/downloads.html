@@ -17,7 +17,7 @@
           {% if d.query %}<a href="{% url 'edit' d.query.pk %}" class="muted">{{ d.query.name }}</a>{% endif %}
           <div class="sql" title="Click to expand">{{ d.sql }}</div>
         </td>
-        <td class="nw">{% if d.ok %}<span class="ok">✓ {{ d.rows }} rows</span>{% else %}<span class="bad" title="{{ d.error }}">✗ {{ d.error|truncatechars:60 }}</span>{% endif %}</td>
+        <td class="nw">{% if d.ok %}<span class="ok">{% icon "check" %}{{ d.rows }} rows</span>{% else %}<span class="bad" title="{{ d.error }}">{% icon "x" %}{{ d.error|truncatechars:60 }}</span>{% endif %}</td>
         <td class="nw">{% if d.ok %}{{ d.bytes|filesizeformat }}{% else %}—{% endif %}</td>
         <td class="nw">{{ d.duration_ms }} ms</td>
       </tr>
@@ -30,5 +30,5 @@
 </div>
 {% endblock %}
 {% block js %}
-<script>document.querySelectorAll(".sql").forEach(el => el.onclick = () => el.classList.toggle("open"));</script>
+
 {% endblock %}

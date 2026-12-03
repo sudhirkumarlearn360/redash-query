@@ -27,7 +27,7 @@ FORBIDDEN = [
     (re.compile(r"[`\"]?\b(mysql|performance_schema|sys)\b[`\"]?\s*\.", re.I), "System schemas (mysql, sys, performance_schema) are not allowed."),
     # EXPLAIN ANALYZE really executes the query, which would sidestep the heavy-query approval.
     (re.compile(r"^\s*(explain|describe|desc)\b[\s\S]*?\banalyze\b", re.I),
-     "EXPLAIN ANALYZE runs the whole query. Use 🩺 Check health for an estimate instead."),
+     "EXPLAIN ANALYZE runs the whole query. Use Check health for an estimate instead."),
 ]
 
 
@@ -248,7 +248,7 @@ def list_databases(refresh=False):
 
 def schema_version(database, refresh=False):
     """Short fingerprint of a database's tables, columns and indexes. It changes when one is
-    created, dropped or renamed, and on every manual refresh (↻). Every per-database cache
+    created, dropped or renamed, and on every manual refresh. Every per-database cache
     (schema, table facts, column types, health checks) has it in its key, so they all renew
     together. Checked against MySQL at most every SCHEMA_CHECK_SECONDS."""
     key, nonce_key = f"sd:schema-ver:{database}", f"sd:schema-nonce:{database}"

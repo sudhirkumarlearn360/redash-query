@@ -87,5 +87,20 @@ async function runSql(page, sql) {
   }, null, {timeout: 60000});
 }
 
-module.exports = {ROOT, ART, BASE, ENV, manage, shell, freshDatabase, startServer, stopServer, newPage, login, as,
+// A saved light query on a published dashboard (created once, so any suite can run on its own).
+function sample() {
+  const out = shell(`
+from django.contrib.auth.models import User
+from dash.models import Query, Dashboard, Widget
+owner = User.objects.get(username="e2e_analyst")
+q, _ = Query.objects.get_or_create(name="E2E sample", defaults={"owner": owner, "database": "counselqueue",
+    "sql": "SELECT status, COUNT(*) AS n FROM queue_student GROUP BY status", "chart": "bar", "x_col": "status", "y_col": "n"})
+b, _ = Dashboard.objects.get_or_create(name="E2E sample board", defaults={"owner": owner, "published": True})
+Widget.objects.get_or_create(dashboard=b, query=q, defaults={"width": 3})
+print(q.pk, b.pk)`);
+  const [query, board] = out.split(" ").map(Number);
+  return {query, board};
+}
+
+module.exports = {sample, ROOT, ART, BASE, ENV, manage, shell, freshDatabase, startServer, stopServer, newPage, login, as,
                   check, passed, errors, current, setSql, openEditor, runSql, email, closeBrowser: () => browser && browser.close()};

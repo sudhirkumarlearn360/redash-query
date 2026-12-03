@@ -88,12 +88,12 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
 {% block content %}
 <div class="layout{% if readonly %} ro{% endif %}">
   <aside class="card side"{% if readonly %} hidden{% endif %}>
-    <label>Database</label>
+    <label for="db">Database</label>
     <div class="dbrow">
       <select id="db"><option value="">— choose —</option></select>
-      <button type="button" id="refreshDb" class="iconbtn" title="Refresh databases, tables and columns" aria-label="Refresh schema"><span>↻</span></button>
+      <button type="button" id="refreshDb" class="iconbtn" title="Refresh databases, tables and columns" aria-label="Refresh schema">{% icon "refresh-cw" %}</button>
     </div>
-    <input id="filter" placeholder="Filter tables…">
+    <input id="filter" placeholder="Filter tables…" aria-label="Filter tables">
     <div class="tables" id="tables"><span class="muted">Pick a database.</span></div>
     <div class="hint">Click a table to see columns. Click a name to insert it. <b>preview</b> runs <code>SELECT * … LIMIT 50</code>.</div>
   </aside>
@@ -118,11 +118,11 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <div><label>Y / value column</label>{{ form.y_col }}</div>
       </div>
       <p></p>
-      <button type="button" id="run">▶ Run</button>
+      <button type="button" id="run">{% icon "play" %}<span id="runLabel">Run</span></button>
       {% if not readonly %}<label class="lim" title="Optional: return only the first {{ sd_limits.limitRows }} rows. Off = every row (shown page by page).">
         <input type="checkbox" id="limitRows"> Limit {{ sd_limits.limitRows }} <span class="muted" id="ownLimit" hidden>(query has its own LIMIT)</span></label>{% endif %}
-      {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">🩺 Check health</button>{% endif %}
-      {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">✨ Analyze with AI</button>{% endif %}
+      {% if not readonly %}<button type="button" id="check" class="secondary" title="Estimate cost without running">{% icon "stethoscope" %} Check health</button>{% endif %}
+      {% if ai_enabled and not readonly %}<button type="button" id="aiBtn" class="secondary">{% icon "sparkles" %} Analyze with AI</button>{% endif %}
       {% if readonly %}<span class="muted">Read-only: you can run this approved query.</span>
       {% elif editable %}<button type="submit">Save</button>
       {% else %}<button type="submit">Save as my copy</button>
@@ -138,7 +138,7 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <select name="dashboard" id="boardPick" required>
           <option value="">— Add to dashboard… —</option>
           {% for b in my_boards %}<option value="{{ b.pk }}">{{ b.name }}{% if not b.published %} (draft){% endif %}</option>{% endfor %}
-          <option value="new">＋ New dashboard…</option>
+          <option value="new">+ New dashboard…</option>
         </select>
         <input name="new_name" id="newBoardName" placeholder="New dashboard name" maxlength="200" hidden>
         <select name="width" title="Widget size">{% for v, l in widths %}<option value="{{ v }}"{% if v == 3 %} selected{% endif %}>{{ l }}</option>{% endfor %}</select>
@@ -161,15 +161,15 @@ kbd{border:1px solid var(--border);border-radius:3px;padding:0 4px;font-size:11p
         <form method="post" action="{% url 'decide' obj.pk %}" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">{% csrf_token %}<input type="hidden" name="sql_hash" value="{{ obj.fingerprint }}">
           <input type="hidden" name="next" value="{% url 'edit' obj.pk %}">
           <input name="note" placeholder="Note (required to reject or revoke)" style="flex:1;min-width:220px">
-          {% if obj.status == "pending" %}<button name="action" value="approve">✓ Approve</button><button name="action" value="reject" class="ghost">✗ Reject</button>{% endif %}
-          {% if obj.status == "approved" %}<button name="action" value="revoke" class="ghost">Revoke approval</button>{% endif %}
+          {% if obj.status == "pending" %}<button name="action" value="approve" data-confirm="Approve this query? After that anyone can run it, also on dashboards.">{% icon "circle-check" %} Approve</button><button name="action" value="reject" class="ghost">{% icon "circle-x" %} Reject</button>{% endif %}
+          {% if obj.status == "approved" %}<button name="action" value="revoke" class="ghost" data-confirm="Revoke the approval? It stops running until it is approved again.">Revoke approval</button>{% endif %}
         </form>
       {% endif %}
       {% if reviews %}<div class="muted" style="margin-top:8px">{% for r in reviews %}{{ r.created|timesince }} ago: <b>{{ r.action }}</b>{% if r.actor %} by {{ r.actor|who }}{% endif %}{% if r.note %} ({{ r.note }}){% endif %}<br>{% endfor %}</div>{% endif %}
     </div>
     {% endif %}
     {% if obj and editable %}
-    <form method="post" action="{% url 'delete' obj.pk %}" onsubmit="return confirm('Delete this query?{% with n=obj.widgets.count %}{% if n %} It is also removed from {{ n }} dashboard widget{{ n|pluralize }}.{% endif %}{% endwith %}')" style="margin-top:8px">
+    <form method="post" action="{% url 'delete' obj.pk %}" data-confirm="Delete this query?{% with n=obj.widgets.count %}{% if n %} It is also removed from {{ n }} dashboard widget{{ n|pluralize }}.{% endif %}{% endwith %}" style="margin-top:8px">
       {% csrf_token %}<button class="ghost">Delete</button>
     </form>
     {% endif %}
@@ -267,7 +267,7 @@ function runTarget() {
 
 function updateRunLabel() {
   const many = SQLTools.statements(cm.getValue()).length > 1;
-  $("run").textContent = IS_READONLY ? "▶ Run" : cm.somethingSelected() ? "▶ Run selection" : many ? "▶ Run statement at cursor" : "▶ Run";
+  $("runLabel").textContent = IS_READONLY ? "Run" : cm.somethingSelected() ? "Run selection" : many ? "Run statement at cursor" : "Run";
   const own = $("ownLimit"), t = runTarget();
   if (own) own.hidden = !(t && /\blimit\s+\d+(\s*(,|offset)\s*\d+)?\s*$/i.test(SQLTools.mask(t.text).replace(/[\s;]+$/, "")));
 }
@@ -322,7 +322,7 @@ function drawTables() {
   const names = q ? all.filter(t => t.toLowerCase().includes(q)) : all;
   if (!names.length) { tablesEl.innerHTML = '<span class="muted">No tables.</span>'; return; }
   tablesEl.innerHTML = names.slice(0, MAX_LIST).map(t =>
-    `<div class="tbl" data-t="${esc(t)}"><span class="caret">▸</span><span class="nm" title="Insert table name">${esc(t)}</span><span class="pv">preview</span></div>`
+    `<div class="tbl" data-t="${esc(t)}"><span class="caret">${icon("chevron-right")}</span><span class="nm" title="Insert table name">${esc(t)}</span><span class="pv">preview</span></div>`
   ).join("") + (names.length > MAX_LIST
     ? `<div class="muted" style="padding:6px 4px">Showing ${MAX_LIST} of ${names.length} tables. Type to filter.</div>` : "")
     + `<div class="muted" style="padding:6px 4px">${all.length} tables</div>`;
@@ -336,9 +336,9 @@ tablesEl.addEventListener("click", e => {
   if (e.target.classList.contains("nm")) return insert(t);
   if (e.target.classList.contains("pv")) { cm.setValue(`SELECT *\nFROM ${t}\nLIMIT 50`); return run(); }
   let cols = row.nextElementSibling;
-  if (cols && cols.classList.contains("cols")) { cols.remove(); row.querySelector(".caret").textContent = "▸"; return; }
+  if (cols && cols.classList.contains("cols")) { cols.remove(); row.classList.remove("open"); return; }
   row.insertAdjacentHTML("afterend", `<div class="cols">${schema[t].map(c => `<div data-c="${esc(c)}">${esc(c)}</div>`).join("")}</div>`);
-  row.querySelector(".caret").textContent = "▾";
+  row.classList.add("open");
 });
 
 let filterTimer;
@@ -352,7 +352,7 @@ function loadSchema(db, refresh) {
   return fetch(`/api/schema/${encodeURIComponent(db)}/${refresh ? "?refresh=1" : ""}`).then(r => r.json()).then(d => {
     schema = d.error ? {} : d; setHints(); drawTables();
     if (d.error) tablesEl.innerHTML = `<div class="err">${esc(d.error)}</div>`;
-  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load tables. Check the connection and press ↻.</div>'; });
+  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load tables. Check the connection and press Refresh (next to the database list).</div>'; });
 }
 
 dbSel.addEventListener("change", () => loadSchema(dbSel.value));
@@ -365,11 +365,11 @@ function loadDbs(refresh) {
     dbSel.innerHTML = '<option value="">— choose —</option>' + list.map(d => `<option>${esc(d)}</option>`).join("");
     dbSel.value = list.includes(keep) ? keep : "";
     return dbSel.value;
-  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load databases. Press ↻ to retry.</div>'; return null; });
+  }).catch(() => { tablesEl.innerHTML = '<div class="err">Couldn\'t load databases. Press Refresh (next to the database list) to retry.</div>'; return null; });
 }
 if (!IS_READONLY) loadDbs(false).then(db => { if (db) loadSchema(db); });
 
-// ↻ next to the dropdown: re-cache the database list and the current database's tables/columns.
+// Refresh button next to the dropdown: re-cache the database list and the current database's tables/columns.
 $("refreshDb").addEventListener("click", async () => {
   const btn = $("refreshDb");
   if (btn.disabled) return;
@@ -440,7 +440,7 @@ function run(opts) {
       } else { $("dlWrap").innerHTML = ""; }
       if (!d.error) suggestColumns(d);
       render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
-        downloadHint: LIM.download.length ? "<li>Or use <b>⬇ Download</b> (top right of this box) to get every row as CSV or Excel.</li>" : "",
+        downloadHint: LIM.download.length ? `<li>Or use <b>${icon("download")}Download</b> (top right of this box) to get every row as CSV or Excel.</li>` : "",
         onLimit: limitBox ? () => { limitBox.checked = true; limitBox.dispatchEvent(new Event("change")); run(); } : null});
       const ms = Math.round(performance.now() - t0);
       $("meta").textContent = d.error ? "" : `${(d.row_count ?? d.rows.length).toLocaleString()} row${d.row_count === 1 ? "" : "s"}` +
@@ -460,7 +460,7 @@ function showHealth(h, opts) {
   let html = `<div><span class="lvl">${esc(h.label)}</span> ${esc(h.estimate)}${rows}${hist}</div>`;
   if ((h.findings || []).length) {
     html += '<ul class="findings">' + h.findings.map(f =>
-      `<li class="sev-${f.severity}"><b>${esc(f.title)}</b>: ${esc(f.detail)}<div class="tip">💡 ${esc(f.tip)}</div></li>`).join("") + "</ul>";
+      `<li class="sev-${f.severity}"><b>${esc(f.title)}</b>: ${esc(f.detail)}<div class="tip">${icon("lightbulb")}${esc(f.tip)}</div></li>`).join("") + "</ul>";
   }
   if (opts && opts.confirm) {
     html += '<div class="confirm"><b>Heavy query — you are an approver, so you may run it yourself (logged).</b> ' +
@@ -475,7 +475,7 @@ function showHealth(h, opts) {
     html += `<div class="gate"><b>Heavy query: needs an approver's OK before it runs.</b> <span>${esc(what)}</span>` +
       (a.can_request ? ' <button type="button" id="gateRequest">Request approval</button>' : "") +
       (!a.saved ? ' <button type="button" id="gateSave">Save now</button>' : "") +
-      ($("aiBtn") ? ' <button type="button" class="secondary" id="gateAi">✨ Analyze with AI</button>' : "") +
+      ($("aiBtn") ? ' <button type="button" class="secondary" id="gateAi">' + icon("sparkles") + ' Analyze with AI</button>' : "") +
       ' <button type="button" class="ghost" id="gateClose">Close</button></div>';
   }
   el.innerHTML = html;
@@ -518,7 +518,7 @@ function analyzeAI(force) {
   const target = runTarget(), el = $("ai");
   if (!target || !target.text.trim()) return;
   el.hidden = false;
-  el.innerHTML = '<span class="muted">✨ Asking Claude to review this query… (usually 10–40 s)</span>';
+  el.innerHTML = '<span class="muted">' + icon("sparkles") + 'Asking Claude to review this query… (usually 10–40 s)</span>';
   fetch("{% url 'analyze_ai' %}", {method: "POST", headers: {"X-CSRFToken": CSRF, "Content-Type": "application/json"},
     body: JSON.stringify({sql: target.text, database: dbSel.value, force: force === true})})
     .then(r => r.json()).then(showAI).catch(e => { el.innerHTML = `<div class="err">${esc(String(e))}</div>`; });
@@ -527,7 +527,7 @@ function showAI(a) {
   const el = $("ai");
   if (a.error) { el.innerHTML = `<div class="err">${esc(a.error)}</div>`; return; }
   const sev = {low: "fast", medium: "moderate", high: "slow", critical: "choke"}[a.risk] || "moderate";
-  let html = `<div class="ai-head"><b>✨ AI review</b> <span class="lvlpill lvl-${sev}">${esc(a.risk)} risk</span>
+  let html = `<div class="ai-head"><b>${icon("sparkles")}AI review</b> <span class="lvlpill lvl-${sev}">${esc(a.risk)} risk</span>
     <span class="muted">est. ${esc(a.estimated_runtime)} · ${esc(a.model || "")}${a.cached ? ' · from an earlier review · <a href="#" id="aiAgain">ask again</a>' : ""}</span></div>
     <p>${esc(a.summary)}</p>`;
   if ((a.problems || []).length) html += '<ul class="findings">' + a.problems.map(p =>
@@ -556,7 +556,7 @@ function runSaved() {
     .then(d => {
       if (d.needs_approval) { showHealth(d.health); render(out, {error: d.error}); return; }
       lastData = d; render(out, d, $("id_chart").value, $("id_x_col").value, $("id_y_col").value, {pageSize: 25,
-        downloadHint: LIM.download.length ? "<li>Or use <b>⬇ Download</b> to get every row as CSV or Excel.</li>" : ""});
+        downloadHint: LIM.download.length ? `<li>Or use <b>${icon("download")}Download</b> to get every row as CSV or Excel.</li>` : ""});
       if (!d.error || d.code === "too_large")
         downloadMenu($("dlWrap"), (fmt, b) => downloadFile("{% if obj %}{% url 'download_saved' obj.pk %}{% endif %}", {fmt}, b));
     })
