@@ -7,8 +7,9 @@ set -euo pipefail
 BASE=/opt/simpledash
 # Root runs git, pip and the venv below, so nothing in $BASE may be changeable by anyone but root
 # (an install from an older bootstrap had the app user own it: run bootstrap.sh again to fix that).
-# Checked with find/stat only: no git command runs before this passes.
-bad=$(find "$BASE" ! -type l \( ! -user root -o -perm /022 \) -print -quit)
+# Checked with find only (no git command runs before this passes). -L: a symlink counts as what it
+# points to, so a link into a folder the app user can write fails the check too.
+bad=$(find -L "$BASE" \( ! -user root -o -perm /022 \) -print -quit 2>&1)
 if [ -n "$bad" ]; then
   echo "Refusing to run: $bad is not owned by root (or is writable by others)."
   echo "Fix ownership by running deploy/aws/bootstrap.sh again (same command as the first install)."

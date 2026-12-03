@@ -53,6 +53,24 @@ DB_PASS=$(cat /root/.simpledash-db-password)
 echo "==> User and folders"
 id "$APP_USER" >/dev/null 2>&1 || useradd --system --home-dir "$DATA" --shell /usr/sbin/nologin "$APP_USER"
 usermod --home "$DATA" --shell /usr/sbin/nologin "$APP_USER"
+# An install made by an older bootstrap belonged to the app user, so none of it can be trusted (code,
+# venv, git hooks/config, deploy key, symlinks). Move it aside and start clean: fresh clone, venv and
+# deploy key. Only the .env settings are carried over, read from a plain file (never via a symlink).
+if [ -e "$BASE" ] && [ -n "$(find "$BASE" ! -user root -print -quit)" ]; then
+  systemctl stop simpledash simpledash-scheduler 2>/dev/null || true
+  OLD="$BASE.untrusted-$(date +%Y%m%d%H%M%S)-$$"
+  [ ! -e "$OLD" ] || { echo "$OLD already exists"; exit 1; }
+  mv -T "$BASE" "$OLD" && chown root:root "$OLD" && chmod 700 "$OLD"
+  for f in "$OLD/app/simple-dash/.env" "$OLD/app/.env"; do
+    if [ -f "$f" ] && [ "$(realpath -e "$f")" = "$f" ]; then
+      install -m 600 /dev/null /root/simpledash.env.migrated && cat -- "$f" > /root/simpledash.env.migrated
+      break
+    fi
+  done
+  echo "    The older install was moved to $OLD (check it, then delete it)."
+  echo "    A NEW deploy key is made below: replace the old one in GitHub (repo > Settings > Deploy keys)."
+  echo "    Review the carried-over .env afterwards: sudo nano <app>/.env"
+fi
 install -d -o root -g root -m 755 "$BASE"
 install -d -o "$APP_USER" -g "$APP_USER" -m 750 "$DATA" "$DATA/tmp" "$DATA/static"
 install -d -o "$APP_USER" -g "$APP_USER" -m 700 "$DATA/backups"
@@ -60,9 +78,6 @@ install -d -m 750 -o root -g "$APP_USER" /etc/simpledash
 
 echo "==> Deploy key (read-only access to a private GitHub repo; root only)"
 KEY=/etc/simpledash/deploy_key
-if [ ! -f "$KEY" ] && [ -f "$BASE/.ssh/id_ed25519" ]; then      # older install: keep the key GitHub knows
-  mv "$BASE/.ssh/id_ed25519" "$KEY" && mv "$BASE/.ssh/id_ed25519.pub" "$KEY.pub"
-fi
 if [ ! -f "$KEY" ]; then
   ssh-keygen -t ed25519 -N "" -C "simpledash@$(hostname)" -f "$KEY" >/dev/null
 fi
@@ -86,8 +101,7 @@ if [ ! -d "$APP/.git" ]; then
   fi
 fi
 git -C "$APP" config core.sshCommand "$GIT_SSH_COMMAND"
-# Everything under /opt/simpledash belongs to root (also fixes an older install owned by the app user).
-rm -rf "$BASE/.ssh"
+# Everything under /opt/simpledash belongs to root: the app can read it but never change it.
 chown -R root:root "$BASE" && chmod -R go-w "$BASE"
 # the app lives in the repo's simple-dash/ folder when the repo holds more than the app
 if [ -f "$APP/simple-dash/manage.py" ]; then SRC="$APP/simple-dash"; else SRC="$APP"; fi
@@ -100,6 +114,9 @@ chown -R root:root "$BASE/venv"
 "$BASE/venv/bin/pip" install -r "$SRC/requirements.txt"
 
 echo "==> .env (production)"
+if [ ! -f "$SRC/.env" ] && [ -f /root/simpledash.env.migrated ]; then
+  install -m 600 /root/simpledash.env.migrated "$SRC/.env" && rm -f /root/simpledash.env.migrated
+fi
 if [ ! -f "$SRC/.env" ]; then
   SECRET=$(python3 -c "import secrets;print(secrets.token_urlsafe(50))")
   DSKEY=$(python3 -c "import secrets;print(secrets.token_urlsafe(32))")
